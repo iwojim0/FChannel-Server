@@ -38,6 +38,15 @@ var Key = GetConfigValue("modkey", "")
 var MinPostDelete = GetConfigValue("minpostdelete", "60")
 var MaxPostDelete = GetConfigValue("maxpostdelete", "1800")
 
+// ApStandard enables the standard ActivityPub wire format (Follow with
+// object IRI, Accept with embedded Follow, attributedTo as actor IRI,
+// FEP-1b12 Announce rebroadcast) for peers detected as non-FChannel
+// software. Legacy federation with FChannel peers is unaffected.
+var ApStandard = strings.EqualFold(GetConfigValue("apstandardformat", ""), "true")
+
+// ApDebug logs detailed ActivityPub inbox/verification diagnostics.
+var ApDebug = strings.EqualFold(GetConfigValue("apdebug", ""), "true")
+
 // TODO: this is bad but I don't feel like doing a new config system yet, and I can't into computers
 var MaxAttachmentSize, _ = strconv.Atoi(GetConfigValue("maxattachsize", "7340032"))
 var MaxMindDB = GetConfigValue("maxminddb", "")

@@ -2,8 +2,10 @@ package activitypub
 
 import (
 	"encoding/json"
+	"errors"
 	"io/ioutil"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -61,6 +63,65 @@ func GetActor(id string) (Actor, error) {
 	return respActor, nil
 }
 
+// IsActorDocument reports whether a fetched document describes an actor we can
+// actually deliver to. Mastodon and Mitra serve a bare Note at a post IRI, and
+// that document carries an "id" but no inbox: accepting it as an actor sent
+// every reply to a federated post to "<note IRI>/inbox", which answers 404.
+func (actor Actor) IsActorDocument() bool {
+	return actor.Id != "" && (actor.Inbox != "" || actor.PublicKey.Id != "")
+}
+
+// ResolveAuthor returns the actor IRI that has to receive a reply to the object
+// served at id. Legacy FChannel and Mastodon/Mitra actors answer with an actor
+// document, but a post IRI on a standard server is a Note whose author only
+// lives in "attributedTo", and webfinger can not resolve a post IRI at all.
+func ResolveAuthor(id string) (string, error) {
+	// The author of a note we already imported is stored with it. Reading it
+	// from there keeps answering a federated post independent of the peer:
+	// re-fetching over Tor can stall the submission for seconds or time out,
+	// and then the reply is addressed to nobody.
+	if author, err := cachedAuthor(id); err == nil {
+		return author, nil
+	}
+
+	if obj, err := FetchObject(id); err == nil {
+		if obj.AttributedTo != "" {
+			return obj.AttributedTo, nil
+		}
+
+		if obj.Actor != "" {
+			return obj.Actor, nil
+		}
+	}
+
+	actor, err := FingerActor(id)
+	if err != nil {
+		return "", util.MakeError(err, "ResolveAuthor")
+	}
+
+	if !actor.IsActorDocument() {
+		return "", util.MakeError(errors.New("no actor document served for "+id), "ResolveAuthor")
+	}
+
+	return actor.Id, nil
+}
+
+// cachedAuthor returns the author stored for an object we have already seen.
+// Local rows keep the poster's nickname in that column, so only an absolute IRI
+// counts as an addressable author.
+func cachedAuthor(id string) (string, error) {
+	var author string
+
+	query := `select x.attributedto from (select attributedto from activitystream where id=$1 union select attributedto from cacheactivitystream where id=$1) as x ` +
+		`where x.attributedto like 'http://%' or x.attributedto like 'https://%' limit 1`
+
+	if err := config.DB.QueryRow(query, id).Scan(&author); err != nil {
+		return "", util.MakeError(err, "cachedAuthor")
+	}
+
+	return author, nil
+}
+
 // looks for actor with pattern of board@instance
 func FingerActor(path string) (Actor, error) {
 	var nActor Actor
@@ -71,28 +132,44 @@ func FingerActor(path string) (Actor, error) {
 		return nActor, nil
 	}
 
-	if ActorCache[actor+"@"+instance].Id != "" {
-		nActor = ActorCache[actor+"@"+instance]
-	} else {
-		resp, err := FingerRequest(actor, instance)
+	cacheKey := actor + "@" + instance
+
+	if ActorCache[cacheKey].Id != "" {
+		return ActorCache[cacheKey], nil
+	}
+
+	// AP-native resolution: when we already hold a full actor IRI, dereference
+	// it directly. Mastodon, Mitra and FChannel all serve the actor document at
+	// its id with an application/activity+json content negotiation, so there is
+	// no need to derive a synthetic acct and round-trip the webfinger endpoint.
+	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+		if direct, err := GetActor(path); err == nil && direct.Id != "" && direct.IsActorDocument() {
+			return direct, nil
+		}
+
+		if config.ApDebug {
+			config.Log.Printf("APDEBUG direct actor fetch failed for %s, falling back to webfinger", path)
+		}
+	}
+
+	resp, err := FingerRequest(actor, instance)
+	if err != nil {
+		return nActor, util.MakeError(err, "FingerActor finger request")
+	}
+
+	if resp != nil && resp.StatusCode == 200 {
+		defer resp.Body.Close()
+
+		body, err := ioutil.ReadAll(resp.Body)
 		if err != nil {
-			return nActor, util.MakeError(err, "FingerActor finger request")
+			return nActor, util.MakeError(err, "FingerActor read resp")
 		}
 
-		if resp != nil && resp.StatusCode == 200 {
-			defer resp.Body.Close()
-
-			body, err := ioutil.ReadAll(resp.Body)
-			if err != nil {
-				return nActor, util.MakeError(err, "FingerActor read resp")
-			}
-
-			if err := json.Unmarshal(body, &nActor); err != nil {
-				return nActor, util.MakeError(err, "FingerActor unmarshal")
-			}
-
-			ActorCache[actor+"@"+instance] = nActor
+		if err := json.Unmarshal(body, &nActor); err != nil {
+			return nActor, util.MakeError(err, "FingerActor unmarshal")
 		}
+
+		ActorCache[cacheKey] = nActor
 	}
 
 	return nActor, nil
@@ -100,48 +177,79 @@ func FingerActor(path string) (Actor, error) {
 
 func FingerRequest(actor string, instance string) (*http.Response, error) {
 	acct := "acct:" + actor + "@" + instance
+	query := url.QueryEscape(acct)
 
-	// TODO: respect https
-	req, err := http.NewRequest("GET", "http://"+instance+"/.well-known/webfinger?resource="+acct, nil)
+	var resp *http.Response
+	var lastErr error
+
+	for _, scheme := range []string{"https", "http"} {
+		req, err := http.NewRequest("GET", scheme+"://"+instance+"/.well-known/webfinger?resource="+query, nil)
+		if err != nil {
+			return nil, util.MakeError(err, "FingerRequest")
+		}
+
+		resp, lastErr = util.RouteProxy(req)
+
+		if lastErr != nil {
+			continue
+		}
+
+		if resp.StatusCode == 200 {
+			break
+		}
+
+		lastErr = errors.New("webfinger status " + resp.Status)
+		resp.Body.Close()
+		resp = nil
+	}
+
+	if resp == nil {
+		if lastErr == nil {
+			lastErr = errors.New("webfinger lookup failed")
+		}
+
+		return nil, util.MakeError(lastErr, "FingerRequest")
+	}
+
+	var finger Webfinger
+
+	body, err := ioutil.ReadAll(resp.Body)
+	resp.Body.Close()
 
 	if err != nil {
 		return nil, util.MakeError(err, "FingerRequest")
 	}
 
-	resp, err := util.RouteProxy(req)
+	if err := json.Unmarshal(body, &finger); err != nil {
+		return nil, util.MakeError(err, "FingerRequest")
+	}
+
+	href := ""
+
+	for _, e := range finger.Links {
+		if e.Rel != "" && e.Rel != "self" {
+			continue
+		}
+
+		if e.Type == "application/activity+json" || strings.HasPrefix(e.Type, "application/ld+json") {
+			href = e.Href
+			break
+		}
+	}
+
+	if href == "" {
+		return nil, util.MakeError(errors.New("no activitypub self link for "+acct), "FingerRequest")
+	}
+
+	req, err := http.NewRequest("GET", href, nil)
 	if err != nil {
-		return resp, err
-	}
-
-	var finger Webfinger
-
-	if resp.StatusCode == 200 {
-		body, err := ioutil.ReadAll(resp.Body)
-		if err != nil {
-			return resp, err
-		}
-
-		if err := json.Unmarshal(body, &finger); err != nil {
-			return resp, util.MakeError(err, "FingerRequest")
-		}
-	}
-
-	if len(finger.Links) > 0 {
-		for _, e := range finger.Links {
-			if e.Type == "application/activity+json" {
-				req, err = http.NewRequest("GET", e.Href, nil)
-
-				if err != nil {
-					return resp, util.MakeError(err, "FingerRequest")
-				}
-
-				break
-			}
-		}
+		return nil, util.MakeError(err, "FingerRequest")
 	}
 
 	req.Header.Set("Accept", config.ActivityStreams)
-	if resp, err = util.RouteProxy(req); err != nil {
+
+	resp, err = util.RouteProxy(req)
+	if err != nil {
 		return resp, util.MakeError(err, "FingerRequest")
 	}
 

@@ -82,6 +82,15 @@ func WantToServeArchive(actorName string) (activitypub.Collection, bool, error) 
 
 func GetActorPost(ctx *fiber.Ctx, path string) error {
 	obj := activitypub.ObjectBase{Id: config.Domain + "" + path}
+
+	if nType, _ := obj.GetType(); nType == "Tombstone" {
+		enc, _ := json.MarshalIndent(obj.GetTombstoneDocument(), "", "\t")
+		ctx.Response().SetStatusCode(410)
+		ctx.Response().Header.Set("Content-Type", "application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\"")
+		_, err := ctx.Write(enc)
+		return util.MakeError(err, "GetActorPost")
+	}
+
 	collection, err := obj.GetCollectionFromPath()
 
 	if err != nil {
@@ -89,7 +98,18 @@ func GetActorPost(ctx *fiber.Ctx, path string) error {
 	}
 
 	if len(collection.OrderedItems) > 0 {
-		enc, err := json.MarshalIndent(collection, "", "\t")
+		post := collection.OrderedItems[0]
+
+		// Standard AP clients (Mitra/Mastodon) verify that the document
+		// served at an object IRI has that IRI as its top-level "id";
+		// the legacy wrapper carries none and their fetch verification
+		// fails ("invalid URL"). Serve the post itself in standard form
+		// and keep the collection fields for legacy FChannel re-fetchers.
+		note := activitypub.StandardNoteDocument(post)
+		note["actor"] = collection.Actor
+		note["orderedItems"] = collection.OrderedItems
+
+		enc, err := json.MarshalIndent(note, "", "\t")
 		if err != nil {
 			return util.MakeError(err, "GetActorPost")
 		}

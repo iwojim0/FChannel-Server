@@ -22,10 +22,40 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
+// resolveLocalRecipient maps an audience address to a local actor. Public
+// addresses, collection IRIs and unknown actors are not deliverable and
+// report not-ok instead of failing the whole inbox request.
+func resolveLocalRecipient(address string) (activitypub.Actor, bool) {
+	if activitypub.IsNonActorAddress(address) {
+		return activitypub.Actor{}, false
+	}
+
+	actor, err := activitypub.GetActorFromDB(address)
+	if err != nil || actor.Id == "" {
+		return activitypub.Actor{}, false
+	}
+
+	return actor, true
+}
+
 func ActorInbox(ctx *fiber.Ctx) error {
 	actor, _ := activitypub.GetActorFromDB(config.Domain + "/" + ctx.Params("actor"))
 	if actor.Name == "overboard" {
 		return ctx.SendStatus(404)
+	}
+
+	return ActorInboxActivity(ctx)
+}
+
+// ActorInboxActivity contains the shared inbox processing used for both board
+// inboxes and the shared/instance inbox.
+func ActorInboxActivity(ctx *fiber.Ctx) error {
+	if config.ApDebug {
+		body := ctx.Body()
+		if len(body) > 400 {
+			body = body[:400]
+		}
+		config.Log.Printf("APDEBUG inbox %s: %s", ctx.Path(), body)
 	}
 
 	activity, err := activitypub.GetActivityFromJson(ctx)
@@ -37,6 +67,9 @@ func ActorInbox(ctx *fiber.Ctx) error {
 	if activity.Actor.PublicKey.Id == "" {
 		nActor, err := activitypub.FingerActor(activity.Actor.Id)
 		if err != nil {
+			if config.ApDebug {
+				config.Log.Printf("APDEBUG inbox %s: cannot finger %s: %v", ctx.Path(), activity.Actor.Id, err)
+			}
 			return util.MakeError(err, "ActorInbox")
 		}
 
@@ -44,39 +77,83 @@ func ActorInbox(ctx *fiber.Ctx) error {
 	}
 
 	if !activity.Actor.VerifyHeaderSignature(ctx) {
+		if activity.Type == "Accept" || activity.Type == "Reject" {
+			// Never answer follow confirmations with a rejection: it can
+			// only create a rejection ping-pong loop between two servers.
+			if config.ApDebug {
+				config.Log.Printf("APDEBUG inbox %s: ignoring unverifiable %s from %s", ctx.Path(), activity.Type, activity.Actor.Id)
+			}
+			return nil
+		}
+
+		if config.ApDebug {
+			config.Log.Printf("APDEBUG inbox %s: rejecting incoming %s from %s", ctx.Path(), activity.Type, activity.Actor.Id)
+		}
 		response := activity.Reject()
 		return response.MakeRequestInbox()
 	}
 
+	// An incoming document in the standard dialect marks the sender's
+	// instance as a standard peer so the answer (Accept, Announce, ...) is
+	// serialized the same way even when a nodeinfo probe is impossible, as
+	// with hidden services behind a slow proxy.
+	if activitypub.LooksStandardActivity(ctx.Body()) {
+		activitypub.MarkPeerStandard(activity.Actor.Id)
+	}
+
 	switch activity.Type {
 	case "Create":
+		// Standard servers address Create with #Public and collection
+		// IRIs; only addresses resolving to a local actor are processed.
+		// Relaying to the receiving board's own followers is preserved.
 		for _, e := range activity.To {
-			actor := activitypub.Actor{Id: e}
-			if err := actor.ProcessInboxCreate(activity); err != nil {
-				return util.MakeError(err, "ActorInbox")
+			target, ok := resolveLocalRecipient(e)
+			if !ok {
+				continue
 			}
 
-			if err := actor.SendToFollowers(activity); err != nil {
-				return util.MakeError(err, "ActorInbox")
+			if err := target.ProcessInboxCreate(activity); err != nil {
+				config.Log.Printf("Create processing for %s: %v", e, err)
+				continue
+			}
+
+			if err := target.SendToFollowers(activity); err != nil {
+				config.Log.Printf("Create relay for %s: %v", e, err)
 			}
 		}
 
 		for _, e := range activity.Cc {
-			actor := activitypub.Actor{Id: e}
-			if err := actor.ProcessInboxCreate(activity); err != nil {
-				return util.MakeError(err, "ActorInbox")
+			target, ok := resolveLocalRecipient(e)
+			if !ok {
+				continue
+			}
+
+			if err := target.ProcessInboxCreate(activity); err != nil {
+				config.Log.Printf("Create processing for %s: %v", e, err)
 			}
 		}
 
 		break
+	case "Announce":
+		if err := activity.ProcessInboxAnnounce(); err != nil {
+			config.Log.Printf("Announce processing: %v", err)
+		}
+
+		break
+	case "Update":
+		if err := activity.ProcessInboxUpdate(); err != nil {
+			config.Log.Printf("Update processing: %v", err)
+		}
+
+		break
 	case "Delete":
-		for _, e := range activity.To {
-			actor, err := activitypub.GetActorFromDB(e)
-			if err != nil {
-				return util.MakeError(err, "ActorInbox")
+		for _, e := range append(append([]string{}, activity.To...), activity.Cc...) {
+			actor, ok := resolveLocalRecipient(e)
+			if !ok {
+				continue
 			}
 
-			if actor.Id != "" && actor.Id != config.Domain {
+			if actor.Id != config.Domain {
 				if activity.Object.Replies.OrderedItems != nil {
 					for _, k := range activity.Object.Replies.OrderedItems {
 						if err := k.Tombstone(); err != nil {
@@ -98,80 +175,83 @@ func ActorInbox(ctx *fiber.Ctx) error {
 		break
 
 	case "Follow":
-		for _, e := range activity.To {
-			if _, err := activitypub.GetActorFromDB(e); err == nil {
-				response := activity.AcceptFollow()
-				response, err := response.SetActorFollower()
+		// Standard followers (Mastodon, Mitra) name the followed actor in
+		// "object"; the legacy FChannel dialect also repeats it in "to".
+		// Resolve the local recipient from either so a Follow that only
+		// carries the target in "object" is accepted instead of erroring.
+		recipients := make([]string, 0, len(activity.To)+1)
 
-				if err != nil {
-					return util.MakeError(err, "ActorInbox")
-				}
-
-				if err := response.MakeRequestInbox(); err != nil {
-					return util.MakeError(err, "ActorInbox")
-				}
-
-				alreadyFollowing, err := response.Actor.IsAlreadyFollowing(response.Object.Id)
-
-				if err != nil {
-					return util.MakeError(err, "ActorInbox")
-				}
-
-				objActor, err := activitypub.FingerActor(response.Object.Actor)
-
-				if err != nil || objActor.Id == "" {
-					return util.MakeError(err, "ActorInbox")
-				}
-
-				reqActivity := activitypub.Activity{Id: objActor.Following}
-				remoteActorFollowingCol, err := reqActivity.GetCollection()
-
-				if err != nil {
-					return util.MakeError(err, "ActorInbox")
-				}
-
-				alreadyFollow := false
-
-				for _, e := range remoteActorFollowingCol.Items {
-					if e.Id == response.Actor.Id {
-						alreadyFollowing = true
-					}
-				}
-
-				autoSub, err := response.Actor.GetAutoSubscribe()
-
-				if err != nil {
-					return util.MakeError(err, "ActorInbox")
-				}
-
-				if autoSub && !alreadyFollow && alreadyFollowing {
-					followActivity, err := response.Actor.MakeFollowActivity(response.Object.Actor)
-
-					if err != nil {
-						return util.MakeError(err, "ActorInbox")
-					}
-
-					if err := followActivity.MakeRequestOutbox(); err != nil {
-						return util.MakeError(err, "ActorInbox")
-					}
-				}
-			} else if err != nil {
-				return util.MakeError(err, "ActorInbox")
-			} else {
-				config.Log.Println("follow request for rejected")
-				response := activity.Reject()
-				return response.MakeRequestInbox()
-			}
+		if activity.Object.Actor != "" {
+			recipients = append(recipients, activity.Object.Actor)
 		}
+
+		recipients = append(recipients, activity.To...)
+
+		matched := false
+
+		for _, e := range recipients {
+			if _, err := activitypub.GetActorFromDB(e); err != nil {
+				continue
+			}
+
+			matched = true
+
+			response := activity.AcceptFollow()
+			response, err := response.SetActorFollower()
+
+			if err != nil {
+				return util.MakeError(err, "ActorInbox")
+			}
+
+			if err := response.MakeRequestInbox(); err != nil {
+				return util.MakeError(err, "ActorInbox")
+			}
+
+			response.AutoSubscribeBack()
+
+			break
+		}
+
+		if !matched && config.ApDebug {
+			config.Log.Printf("APDEBUG follow for unknown recipient: object=%s to=%v", activity.Object.Actor, activity.To)
+		}
+
 		break
 
+	case "Accept":
+		if activitypub.UseStandardFormat(activity.Actor.Id) {
+			if err := activity.HandleFollowConfirmation(true); err != nil {
+				return util.MakeError(err, "ActorInbox")
+			}
+		} else if activity.Object.Object != nil && activity.Object.Object.Type == "Follow" {
+			if _, err := activity.SetActorFollowing(); err != nil {
+				return util.MakeError(err, "ActorInbox")
+			}
+		} else if err := activity.HandleFollowConfirmation(true); err != nil {
+			return util.MakeError(err, "ActorInbox")
+		}
+
+		break
 	case "Reject":
-		if activity.Object.Object.Type == "Follow" {
+		if activitypub.UseStandardFormat(activity.Actor.Id) {
+			if err := activity.HandleFollowConfirmation(false); err != nil {
+				return util.MakeError(err, "ActorInbox")
+			}
+		} else if activity.Object.Object != nil && activity.Object.Object.Type == "Follow" {
 			config.Log.Println("follow rejected")
 			if _, err := activity.SetActorFollowing(); err != nil {
 				return util.MakeError(err, "ActorInbox")
 			}
+		} else if err := activity.HandleFollowConfirmation(false); err != nil {
+			return util.MakeError(err, "ActorInbox")
 		}
+
+		break
+	case "Undo":
+		if err := activity.ProcessInboxUndo(); err != nil {
+			config.Log.Printf("Undo processing: %v", err)
+		}
+
 		break
 	}
 
@@ -203,6 +283,16 @@ func ActorFollowers(ctx *fiber.Ctx) error {
 	return actor.GetFollowersResp(ctx)
 }
 
+func ActorMembers(ctx *fiber.Ctx) error {
+	actor, _ := activitypub.GetActorFromDB(config.Domain + "/" + ctx.Params("actor"))
+
+	if actor.Id == "" {
+		return ctx.SendStatus(404)
+	}
+
+	return actor.GetMembersResp(ctx)
+}
+
 func MakeActorPost(ctx *fiber.Ctx) error {
 	var ban db.Ban
 	ban.IP, ban.Reason, ban.Date, ban.Expires, _ = db.IsIPBanned(ctx.IP())
@@ -216,7 +306,7 @@ func MakeActorPost(ctx *fiber.Ctx) error {
 		return route.Send400(ctx, "Media is required for new threads.")
 	}
 
-	if ctx.FormValue("inReplyTo") != "" && !db.IsValidThread(ctx.FormValue("inReplyTo")) {
+	if ctx.FormValue("inReplyTo") != "" && ctx.FormValue("inReplyTo") != "NaN" && !db.IsValidThread(ctx.FormValue("inReplyTo")) {
 		return route.Send400(ctx, "\""+ctx.FormValue("inReplyTo")+"\" is not a valid thread on this server")
 	}
 
@@ -394,7 +484,13 @@ func MakeActorPost(ctx *fiber.Ctx) error {
 		})
 	}
 
-	return ctx.Redirect(ctx.BaseURL()+"/"+ctx.FormValue("boardName"), 301)
+	// The outbox refused the post, so nothing was written or delivered.
+	// Redirecting to the board as if it had worked made the submission vanish
+	// without a trace for the poster.
+	config.Log.Printf("ActorPost %s answered %s: %s", sendTo, resp.Status, strings.TrimSpace(string(body)))
+
+	return route.Send500(ctx, errors.New(strings.TrimSpace(string(body))),
+		"Your post was not published. It was not delivered to the fediverse either, so please try again.")
 }
 
 func ActorPost(ctx *fiber.Ctx) error {
@@ -769,6 +865,8 @@ func GetActorOutbox(ctx *fiber.Ctx) error {
 	collection, _ := actor.GetCollection()
 	collection.AtContext.Context = "https://www.w3.org/ns/activitystreams"
 	collection.Actor = actor
+	collection.Type = "OrderedCollection"
+	collection.Id = actor.Outbox
 
 	collection.TotalItems, _ = actor.GetPostTotal()
 	collection.TotalImgs, _ = actor.GetImgTotal()

@@ -39,6 +39,8 @@ func main() {
 		BodyLimit:    config.MaxAttachmentSize + 594, // max attachment size + some extra for overhead/headers etc
 	})
 
+	app.Use(route.RecoverPanic)
+
 	app.Use(logger.New())
 
 	cookieKey, err := util.GetCookieKey()
@@ -120,6 +122,7 @@ func main() {
 	app.Post("/:actor/outbox", routes.PostActorOutbox)
 	app.Get("/:actor/following", routes.ActorFollowing)
 	app.Get("/:actor/followers", routes.ActorFollowers)
+	app.Get("/:actor/members", routes.ActorMembers)
 	app.Get("/:actor/archive", routes.ActorArchive)
 	app.Get("/:actor/feed.:feedtype", routes.GetBoardFeed)
 	app.Get("/f", routes.ActorFlash)

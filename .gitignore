@@ -1,4 +1,5 @@
 .*
+!.gitignore
 !.githooks
 *~
 #*
@@ -11,4 +12,9 @@ pem/
 *.patch
 __debug_bin*
 fchan
+fchan-test
+build/integration/driver-bin
+build/integration/seed-bin
+build/integration/mitrafake-bin
+*.log
 FChannel-Server

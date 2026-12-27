@@ -67,8 +67,7 @@ func Index(ctx *fiber.Ctx) error {
 }
 
 func Inbox(ctx *fiber.Ctx) error {
-	// TODO main actor Inbox route
-	return ctx.SendString("main inbox")
+	return ActorInboxActivity(ctx)
 }
 
 func Outbox(ctx *fiber.Ctx) error {

@@ -18,7 +18,14 @@ import (
 )
 
 func (obj ObjectBase) WantToCache(actor Actor) (bool, error) {
-	reqActivity := Activity{Id: obj.Actor + "/followers"}
+	// Standard notes carry no "actor" property; the author sits in
+	// attributedTo.
+	poster := obj.Actor
+	if poster == "" {
+		poster = obj.AttributedTo
+	}
+
+	reqActivity := Activity{Id: poster + "/followers"}
 	objFollowers, err := reqActivity.GetCollection()
 
 	if err != nil {
@@ -33,13 +40,19 @@ func (obj ObjectBase) WantToCache(actor Actor) (bool, error) {
 
 	isOP, _ := obj.CheckIfOP()
 
-	for _, e := range objFollowers.Items {
+	entries := objFollowers.Entries()
+
+	if config.ApDebug {
+		config.Log.Printf("APDEBUG wantToCache: poster %s, actor %s, %d follower entries", poster, actor.Id, len(entries))
+	}
+
+	for _, e := range entries {
 		if e.Id == actor.Id {
 			return true, nil
 		}
 
 		for _, k := range actorFollowing {
-			if e.Id == k.Id && !isOP && obj.InReplyTo[0].Id != "" {
+			if e.Id == k.Id && !isOP && len(obj.InReplyTo) > 0 && obj.InReplyTo[0].Id != "" {
 				return true, nil
 			}
 		}
@@ -58,6 +71,7 @@ func (obj ObjectBase) CreateActivity(activityType string) (Activity, error) {
 
 	newActivity.AtContext.Context = "https://www.w3.org/ns/activitystreams"
 	newActivity.Type = activityType
+	newActivity.Id = RandomActivityID(obj.Actor)
 	newActivity.Published = obj.Published
 	newActivity.Actor = &actor
 	newActivity.Object = obj
@@ -71,6 +85,22 @@ func (obj ObjectBase) CreateActivity(activityType string) (Activity, error) {
 	for _, e := range obj.Cc {
 		if obj.Actor != e {
 			newActivity.Cc = append(newActivity.Cc, e)
+		}
+	}
+
+	// Strict servers (Mitra/Mastodon) resolve post visibility from the
+	// embedded object's own to/cc: a Create whose Note omits the public
+	// address lands as a private conversation there. Public posts must
+	// carry #Public on the object itself; locked posts stay unlisted.
+	if activityType == "Create" {
+		if locked, _ := obj.IsLocked(); !locked {
+			if !util.IsInStringArray(newActivity.Object.To, publicAddress) {
+				newActivity.Object.To = append([]string{publicAddress}, newActivity.Object.To...)
+			}
+
+			if !util.IsInStringArray(newActivity.To, publicAddress) {
+				newActivity.To = append([]string{publicAddress}, newActivity.To...)
+			}
 		}
 	}
 
@@ -98,6 +128,29 @@ func (obj ObjectBase) GetOP() (string, error) {
 	}
 
 	return id, nil
+}
+
+// GetThreadRoot walks the replies chain up to the top-level post of the thread
+// that contains obj.Id, however deep the reply nests (GetOP only climbs a
+// single level). Standard peers set inReplyTo to the exact note they answer,
+// often a mid-thread reply, while the board groups every reply flat against the
+// thread OP. Returns "" when obj.Id is not part of a known local thread, so the
+// caller can leave an unknown parent untouched.
+func (obj ObjectBase) GetThreadRoot() string {
+	var root string
+
+	query := `with recursive anc(x) as (
+		select cast($1 as text)
+		union
+		select r.inreplyto::text from replies r join anc a on r.id = a.x and a.x <> ''
+	)
+	select r.id from replies r join anc a on r.id = a.x where r.inreplyto = '' limit 1`
+
+	if err := config.DB.QueryRow(query, obj.Id).Scan(&root); err != nil {
+		return ""
+	}
+
+	return root
 }
 
 func (obj ObjectBase) CreatePreview() *NestedObjectBase {
@@ -764,6 +817,24 @@ func (obj ObjectBase) GetType() (string, error) {
 	return nType, nil
 }
 
+// GetTombstoneDocument loads the deleted timestamp for a Tombstone object so
+// it can be served with a 410 Gone response as required by AS2.
+func (obj ObjectBase) GetTombstoneDocument() ObjectBase {
+	var deleted string
+
+	query := `select deleted from activitystream where id=$1 and type='Tombstone' union select deleted from cacheactivitystream where id=$1 and type='Tombstone'`
+	if err := config.DB.QueryRow(query, obj.Id).Scan(&deleted); err == nil {
+		obj.Deleted = deleted
+	}
+
+	obj.Type = "Tombstone"
+	obj.Content = ""
+	obj.Name = ""
+	obj.AttributedTo = "deleted"
+
+	return obj
+}
+
 func (obj ObjectBase) IsCached() (bool, error) {
 	var nID string
 
@@ -787,11 +858,19 @@ func (obj ObjectBase) IsLocal() (bool, error) {
 }
 
 func (obj ObjectBase) IsReplyInThread(id string) (bool, error) {
+	if len(obj.InReplyTo) == 0 || obj.InReplyTo[0].Id == "" {
+		return false, nil
+	}
+
 	reqActivity := Activity{Id: obj.InReplyTo[0].Id}
 	coll, _, err := reqActivity.CheckValid()
 
 	if err != nil {
 		return false, util.MakeError(err, "IsReplyInThread")
+	}
+
+	if len(coll.OrderedItems) == 0 {
+		return false, nil
 	}
 
 	for _, e := range coll.OrderedItems[0].Replies.OrderedItems {
@@ -1132,7 +1211,7 @@ func (obj ObjectBase) Write() (ObjectBase, error) {
 	}
 
 	if len(obj.Attachment) > 0 {
-		if obj.Preview.Href != "" {
+		if obj.Preview != nil && obj.Preview.Href != "" {
 			id, err := util.CreateUniqueID(obj.Actor)
 			if err != nil {
 				return obj, util.MakeError(err, "Write")
@@ -1195,6 +1274,10 @@ func (obj ObjectBase) WriteAttachment() error {
 func (obj ObjectBase) WriteAttachmentCache() error {
 	var id string
 
+	if obj.Id == "" {
+		return nil
+	}
+
 	query := `select id from cacheactivitystream where id=$1`
 	if err := config.DB.QueryRow(query, obj.Id).Scan(&id); err != nil {
 		if obj.Updated.IsZero() {
@@ -1211,6 +1294,12 @@ func (obj ObjectBase) WriteAttachmentCache() error {
 
 func (obj ObjectBase) _WriteCache() error {
 	var id string
+
+	// A cache row is keyed by object id; entries without one (placeholder
+	// items in remote collections) would insert unusable all-null rows.
+	if obj.Id == "" {
+		return nil
+	}
 
 	obj.Name = util.EscapeString(obj.Name)
 	obj.Content = util.EscapeString(obj.Content)
@@ -1230,8 +1319,24 @@ func (obj ObjectBase) _WriteCache() error {
 	return nil
 }
 
+// PreviewID reads the preview reference without assuming the property is
+// present: a standard server sends a Note with attachments and no "preview"
+// at all, which leaves the pointer nil and crashed the inbox worker while it
+// stored the attachment row.
+func (obj ObjectBase) PreviewID() string {
+	if obj.Preview == nil {
+		return ""
+	}
+
+	return obj.Preview.Id
+}
+
 func (obj ObjectBase) WriteCacheWithAttachment(attachment ObjectBase) error {
 	var id string
+
+	if obj.Id == "" {
+		return nil
+	}
 
 	obj.Name = util.EscapeString(obj.Name)
 	obj.Content = util.EscapeString(obj.Content)
@@ -1244,7 +1349,7 @@ func (obj ObjectBase) WriteCacheWithAttachment(attachment ObjectBase) error {
 		}
 
 		query = `insert into cacheactivitystream (id, type, name, content, attachment, preview, published, updated, attributedto, actor, tripcode, sensitive) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`
-		_, err = config.DB.Exec(query, obj.Id, obj.Type, obj.Name, obj.Content, attachment.Id, obj.Preview.Id, obj.Published, obj.Updated, obj.AttributedTo, obj.Actor, obj.TripCode, obj.Sensitive)
+		_, err = config.DB.Exec(query, obj.Id, obj.Type, obj.Name, obj.Content, attachment.Id, obj.PreviewID(), obj.Published, obj.Updated, obj.AttributedTo, obj.Actor, obj.TripCode, obj.Sensitive)
 		return util.MakeError(err, "WriteCacheWithAttachment")
 	}
 
@@ -1259,6 +1364,10 @@ func (obj NestedObjectBase) WritePreview() error {
 
 func (obj NestedObjectBase) WritePreviewCache() error {
 	var id string
+
+	if obj.Id == "" {
+		return nil
+	}
 
 	query := `select id from cacheactivitystream where id=$1`
 	err := config.DB.QueryRow(query, obj.Id).Scan(&id)
@@ -1341,24 +1450,47 @@ func (obj ObjectBase) WriteCache() (ObjectBase, error) {
 		return obj, util.MakeError(err, "WriteObjectToCache")
 	}
 
+	// A cache row that cannot be written (an over-long identifier, a broken
+	// attachment reference) must surface: swallowing it made the inbox answer
+	// 200 while the note was never stored, so the sending server never
+	// retried and the post was lost without a trace.
 	if len(obj.Attachment) > 0 {
-		if obj.Preview.Href != "" {
-			obj.Preview.WritePreviewCache()
+		if obj.Preview != nil && obj.Preview.Href != "" {
+			if err := obj.Preview.WritePreviewCache(); err != nil {
+				return obj, err
+			}
 		}
 
 		for i, _ := range obj.Attachment {
-			obj.Attachment[i].WriteAttachmentCache()
-			obj.WriteCacheWithAttachment(obj.Attachment[i])
+			if err := obj.Attachment[i].WriteAttachmentCache(); err != nil {
+				return obj, err
+			}
+
+			if err := obj.WriteCacheWithAttachment(obj.Attachment[i]); err != nil {
+				return obj, err
+			}
 		}
 	} else {
-		obj._WriteCache()
+		if err := obj._WriteCache(); err != nil {
+			return obj, err
+		}
 	}
 
-	obj.WriteReply()
+	if err := obj.WriteReply(); err != nil {
+		return obj, err
+	}
 
 	if obj.Replies.OrderedItems != nil {
 		for _, e := range obj.Replies.OrderedItems {
-			e.WriteCache()
+			if e.Id == "" {
+				continue
+			}
+
+			// Nested replies are best effort: their absence must not discard
+			// the note that was just cached.
+			if _, err := e.WriteCache(); err != nil {
+				config.Log.Printf("failed to cache nested reply %s: %v", e.Id, err)
+			}
 		}
 	}
 
@@ -1374,6 +1506,29 @@ func (obj ObjectBase) WriteUpdate(updated time.Time) error {
 	query = `update cacheactivitystream set updated=$1 where id=$2`
 	_, err := config.DB.Exec(query, updated, obj.Id)
 	return util.MakeError(err, "WriteUpdate")
+}
+
+// RefreshCache applies an Update activity to an already cached object.
+// Unknown objects are ignored so that updates can never introduce content.
+func (obj ObjectBase) RefreshCache() error {
+	var id string
+
+	query := `select id from cacheactivitystream where id=$1`
+	if err := config.DB.QueryRow(query, obj.Id).Scan(&id); err != nil {
+		return nil
+	}
+
+	if obj.Updated.IsZero() {
+		obj.Updated = time.Now().UTC()
+	}
+
+	name := util.EscapeString(obj.Name)
+	content := util.EscapeString(obj.Content)
+
+	query = `update cacheactivitystream set type=$2, name=$3, content=$4, updated=$5 where id=$1`
+	_, err := config.DB.Exec(query, obj.Id, obj.Type, name, content, obj.Updated)
+
+	return util.MakeError(err, "RefreshCache")
 }
 
 func (obj ObjectBase) WriteWallet() error {
@@ -1398,7 +1553,7 @@ func (obj ObjectBase) WriteWithAttachment(attachment ObjectBase) {
 	obj.AttributedTo = util.EscapeString(obj.AttributedTo)
 
 	query := `insert into activitystream (id, type, name, alias, content, attachment, preview, published, updated, attributedto, actor, tripcode, sensitive) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`
-	_, e := config.DB.Exec(query, obj.Id, obj.Type, obj.Name, obj.Alias, obj.Content, attachment.Id, obj.Preview.Id, obj.Published, obj.Updated, obj.AttributedTo, obj.Actor, obj.TripCode, obj.Sensitive)
+	_, e := config.DB.Exec(query, obj.Id, obj.Type, obj.Name, obj.Alias, obj.Content, attachment.Id, obj.PreviewID(), obj.Published, obj.Updated, obj.AttributedTo, obj.Actor, obj.TripCode, obj.Sensitive)
 
 	if e != nil {
 		config.Log.Println("error inserting new activity with attachment")

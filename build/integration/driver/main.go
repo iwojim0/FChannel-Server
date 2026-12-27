@@ -1,0 +1,472 @@
+package main
+
+import (
+	"bytes"
+	"flag"
+	"fmt"
+	"io/ioutil"
+	"log"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/FChannel0/FChannel-Server/activitypub"
+	"github.com/FChannel0/FChannel-Server/config"
+	"github.com/FChannel0/FChannel-Server/db"
+	"github.com/FChannel0/FChannel-Server/post"
+	"github.com/FChannel0/FChannel-Server/util"
+)
+
+func main() {
+	cmd := flag.String("cmd", "follow", "follow|post|quote|form|announce")
+	me := flag.String("me", "", "local board name")
+	target := flag.String("target", "", "remote actor id (follow)")
+	to := flag.String("to", "", "comma separated recipients (announce)")
+	attach := flag.String("attach", "", "media href to attach to a post")
+	flag.Parse()
+
+	if *me == "" {
+		log.Fatal("missing -me")
+	}
+
+	if err := db.Connect(); err != nil {
+		log.Fatal(err)
+	}
+
+	actor, err := activitypub.GetActorByNameFromDB(*me)
+	if err != nil || actor.Id == "" {
+		log.Fatalf("no local board %q: %v", *me, err)
+	}
+
+	switch *cmd {
+	case "follow":
+		if *target == "" {
+			log.Fatal("missing -target")
+		}
+
+		act, err := actor.MakeFollowActivity(*target)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		if err := act.MakeRequestInbox(); err != nil {
+			log.Fatal(err)
+		}
+
+		log.Println("follow sent:", actor.Id, "->", *target, "id:", act.Id)
+
+	case "post":
+		note := activitypub.ObjectBase{}
+		note.Type = "Note"
+		note.Id = actor.Id + "/" + fmt.Sprint(time.Now().Unix())
+		note.Actor = actor.Id
+		note.AttributedTo = "integration-driver"
+		note.Name = "integration thread"
+		note.Content = "integration federation test"
+		note.Published = time.Now().UTC()
+		// Root board posts carry no explicit audience; the delivery layer
+		// must add #Public on the object itself for strict importers.
+		note.Cc = []string{actor.Id + "/followers"}
+		note.Updated = note.Published
+		note.Preview = &activitypub.NestedObjectBase{}
+
+		if *attach != "" {
+			note.Attachment = []activitypub.ObjectBase{
+				{
+					Type:      "Document",
+					Name:      "jbo.jpg",
+					Href:      *attach,
+					MediaType: "image/jpeg",
+					Size:      43911,
+				},
+			}
+		}
+
+		note.WriteWithAttachment(activitypub.ObjectBase{})
+
+		// Mirror the live post pipeline (route/util.go): CreateActivity ->
+		// AddFollowersTo -> MakeRequestInbox, so the test exercises the real
+		// delivery path a board post takes to its followers.
+		act, err := note.CreateActivity("Create")
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		act, err = act.AddFollowersTo()
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		if err := act.MakeRequestInbox(); err != nil {
+			log.Fatal(err)
+		}
+
+		log.Println("posted:", note.Id)
+
+	case "quote":
+		if *target == "" {
+			log.Fatal("missing -target (note IRI to answer)")
+		}
+
+		// The reply form validates every >>link by dereferencing it. A bare
+		// Note served at a peer object IRI used to panic the whole instance.
+		reply, err := post.ParseCommentForReply(">>" + *target)
+		if err != nil {
+			log.Fatalf("FAIL: ParseCommentForReply(%s): %v", *target, err)
+		}
+
+		if reply != *target {
+			log.Fatalf("FAIL: ParseCommentForReply resolved %q, want %q", reply, *target)
+		}
+
+		log.Println("QUOTE_OK", reply)
+
+		author, err := activitypub.ResolveAuthor(*target)
+		if err != nil {
+			log.Fatalf("FAIL: author of %s: %v", *target, err)
+		}
+
+		log.Println("AUTHOR", author)
+
+		note := activitypub.ObjectBase{}
+		note.Type = "Note"
+		note.Id = actor.Id + "/" + fmt.Sprint(time.Now().Unix())
+		note.Actor = actor.Id
+		note.AttributedTo = "integration-driver"
+		note.Content = "answer to a federated note"
+		note.Published = time.Now().UTC()
+		note.Updated = note.Published
+		// The author of the answered note is the recipient a browser would
+		// have put in To; the delivery layer adds #Public and the followers.
+		note.To = []string{author}
+		note.Cc = []string{actor.Id + "/followers"}
+		note.InReplyTo = []activitypub.ObjectBase{{Id: reply}}
+		note.Preview = &activitypub.NestedObjectBase{}
+
+		note.WriteWithAttachment(activitypub.ObjectBase{})
+
+		act, err := note.CreateActivity("Create")
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		act, err = act.AddFollowersTo()
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		if err := act.MakeRequestInbox(); err != nil {
+			log.Fatal(err)
+		}
+
+		log.Println("answered:", note.Id, "->", author)
+
+	case "form":
+		if *target == "" {
+			log.Fatal("missing -target (note IRI to answer)")
+		}
+
+		// Answer a federated note the way the board form does: a form POST to the
+		// actor outbox naming the note in inReplyTo and quoting it in the comment.
+		// That is the path a reader takes (POST /post forwards to it), and it runs
+		// ParseOutboxRequest -> post.ObjectFromForm, which used to webfinger the
+		// quoted note IRI, get a 404 and abort the submission with a 500.
+		captchaID, err := util.GetRandomCaptcha()
+		if err != nil {
+			log.Fatalf("FAIL: no captcha painted: %v", err)
+		}
+
+		captchaCode, err := util.GetCaptchaCode(captchaID)
+		if err != nil {
+			log.Fatalf("FAIL: captcha code for %s: %v", captchaID, err)
+		}
+
+		form := url.Values{}
+		form.Set("name", "form")
+		form.Set("inReplyTo", *target)
+		form.Set("comment", ">>"+*target+" formreplycheck")
+		form.Set("captcha", strings.TrimSuffix(strings.TrimPrefix(captchaID, "public/"), ".png")+":"+captchaCode)
+
+		req, err := http.NewRequest("POST", actor.Outbox, strings.NewReader(form.Encode()))
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		defer resp.Body.Close()
+
+		body, _ := ioutil.ReadAll(resp.Body)
+
+		if resp.StatusCode != 200 {
+			log.Fatalf("FAIL: %s answered %s: %s", actor.Outbox, resp.Status, strings.TrimSpace(string(body)))
+		}
+
+		log.Println("FORM_POST_OK", actor.Outbox, "->", strings.TrimSpace(string(body)))
+
+	case "replyform":
+		// A board reader answering a federated root topic the way the UI does:
+		// a real POST to /post (MakeActorPost) naming the root in inReplyTo.
+		//
+		// Two regressions live here. The short label util derives for a remote
+		// object is "f<segment>-<id>"; Mitra/Pleroma object ids are uuids whose
+		// last path segment ends with a hyphen (…-4cd0a4da0e3a), and the old
+		// client shortURL aborted on such an id before binding the reply, so the
+		// post silently landed under whatever thread the form remembered. The
+		// board used to also reject a bare "NaN" (what a reloaded reply popup used
+		// to submit) as "not a valid thread" instead of falling back to the quote
+		// in the comment.
+		root := config.Domain + "/" + *me + "/objects/01a2b848-003f-7851-bad1-4cd0a4da0e3a"
+
+		seed := activitypub.ObjectBase{
+			Type:         "Note",
+			Id:           root,
+			Actor:        actor.Id,
+			AttributedTo: actor.Id,
+			Content:      "root federated topic",
+			Published:    time.Now().UTC(),
+		}
+		seed.Updated = seed.Published
+
+		if _, err := seed.WriteCache(); err != nil {
+			log.Fatalf("FAIL: seed federated root: %v", err)
+		}
+
+		if !db.IsValidThread(root) {
+			log.Fatalf("FAIL: federated root %s not a valid thread", root)
+		}
+
+		postForm := func(inReplyTo, commentQuote, marker string) (int, string) {
+			captchaID, err := util.GetRandomCaptcha()
+			if err != nil {
+				log.Fatalf("FAIL: no captcha painted: %v", err)
+			}
+
+			code, err := util.GetCaptchaCode(captchaID)
+			if err != nil {
+				log.Fatalf("FAIL: captcha code for %s: %v", captchaID, err)
+			}
+
+			// The board form is multipart/form-data; MakeActorPost reads the file
+			// via FormFile and iterates ctx.MultipartForm(), so a url-encoded body
+			// (nil multipart form) dereferences nil inside the handler.
+			buf := &bytes.Buffer{}
+			we := multipart.NewWriter(buf)
+
+			fields := [][2]string{
+				{"name", "replyform"},
+				{"boardName", *me},
+				{"sendTo", actor.Outbox},
+				{"inReplyTo", inReplyTo},
+				{"comment", ">>" + commentQuote + " " + marker},
+				{"captchaCode", strings.TrimSuffix(strings.TrimPrefix(captchaID, "public/"), ".png")},
+				{"captcha", code},
+				{"returnTo", "feed"},
+			}
+
+			for _, f := range fields {
+				if err := we.WriteField(f[0], f[1]); err != nil {
+					log.Fatal(err)
+				}
+			}
+
+			if err := we.Close(); err != nil {
+				log.Fatal(err)
+			}
+
+			req, err := http.NewRequest("POST", config.Domain+"/post", buf)
+			if err != nil {
+				log.Fatal(err)
+			}
+
+			req.Header.Set("Content-Type", we.FormDataContentType())
+
+			client := &http.Client{
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
+
+			resp, err := client.Do(req)
+			if err != nil {
+				log.Fatal(err)
+			}
+
+			defer resp.Body.Close()
+
+			body, _ := ioutil.ReadAll(resp.Body)
+
+			return resp.StatusCode, strings.TrimSpace(string(body))
+		}
+
+		grouped := func() int {
+			var n int
+			if err := config.DB.QueryRow(`select count(*) from replies where inreplyto=$1 and id<>$1`, root).Scan(&n); err != nil {
+				log.Fatalf("FAIL: counting replies under %s: %v", root, err)
+			}
+
+			return n
+		}
+
+		status, body := postForm(root, root, "replyformcheck")
+		if status == 400 {
+			log.Fatalf("FAIL: answer to federated root rejected 400: %s", body)
+		}
+
+		if status != 301 && status != 302 {
+			log.Fatalf("FAIL: answer to federated root expected redirect, got %d: %s", status, body)
+		}
+
+		if grouped() < 1 {
+			log.Fatalf("FAIL: reply not grouped under %s", root)
+		}
+
+		log.Println("REPLYFORM_OK", root)
+
+		if status, body = postForm("NaN", root, "nancheck"); status == 400 {
+			log.Fatalf("FAIL: NaN inReplyTo still rejected with 400: %s", body)
+		} else {
+			log.Println("NAN_GUARD_OK status", status)
+		}
+
+	case "nestedreply":
+		// Standard peers answer the exact note they saw, which is often a
+		// mid-thread reply. If the inbox stored that verbatim the answer would be
+		// grouped under the reply, fall out of GetReplies(OP) and never render.
+		// Drive the real import path (Actor.ProcessInboxCreate) with a Create whose
+		// inReplyTo is a level-1 reply, and require it to re-anchor to the OP.
+		ts := time.Now().Unix()
+
+		op := activitypub.ObjectBase{
+			Type:         "Note",
+			Id:           actor.Id + "/thread-" + fmt.Sprint(ts),
+			Actor:        actor.Id,
+			AttributedTo: "thread starter",
+			Content:      "thread root",
+			Published:    time.Now().UTC(),
+		}
+		op.Updated = op.Published
+
+		if _, err := op.WriteCache(); err != nil {
+			log.Fatalf("FAIL: create thread OP: %v", err)
+		}
+
+		r1 := activitypub.ObjectBase{
+			Type:         "Note",
+			Id:           actor.Id + "/reply1-" + fmt.Sprint(ts),
+			Actor:        actor.Id,
+			AttributedTo: "first reply",
+			Content:      "a level one reply",
+			InReplyTo:    []activitypub.ObjectBase{{Id: op.Id}},
+			Published:    time.Now().UTC(),
+		}
+		r1.Updated = r1.Published
+
+		if _, err := r1.WriteCache(); err != nil {
+			log.Fatalf("FAIL: create level-1 reply: %v", err)
+		}
+
+		nested := activitypub.ObjectBase{
+			Type:         "Note",
+			Id:           actor.Id + "/nested-" + fmt.Sprint(ts),
+			AttributedTo: "remote answerer",
+			Content:      "an answer to the level one reply",
+			InReplyTo:    []activitypub.ObjectBase{{Id: r1.Id}},
+			Published:    time.Now().UTC(),
+		}
+		nested.Updated = nested.Published
+
+		// The board only caches a Create from a non-local actor, and the follower
+		// gate is waived for standard-format peers (as it is for Mitra/Mastodon).
+		// Seed the remote instance as standard so the import reaches the cache step
+		// without network peer detection.
+		remote := "http://nested.peer.test/users/answerer"
+
+		if _, err := config.DB.Exec(`insert into peer(instance, software, checked) values('nested.peer.test', 'standard', NOW())
+			on conflict (instance) do update set software='standard', checked=NOW()`); err != nil {
+			log.Fatalf("FAIL: seed standard peer: %v", err)
+		}
+
+		activity := activitypub.Activity{
+			Type:   "Create",
+			Id:     nested.Id + "/activity",
+			Actor:  &activitypub.Actor{Id: remote},
+			Object: nested,
+		}
+
+		if err := actor.ProcessInboxCreate(activity); err != nil {
+			log.Fatalf("FAIL: ProcessInboxCreate: %v", err)
+		}
+
+		var stored string
+		if err := config.DB.QueryRow(`select inreplyto from replies where id=$1`, nested.Id).Scan(&stored); err != nil {
+			log.Fatalf("FAIL: reply row for %s: %v", nested.Id, err)
+		}
+
+		if stored != op.Id {
+			log.Fatalf("FAIL: nested reply grouped under %q, want thread root %q", stored, op.Id)
+		}
+
+		var content string
+		if err := config.DB.QueryRow(`select content from cacheactivitystream where id=$1`, nested.Id).Scan(&content); err != nil {
+			log.Fatalf("FAIL: cache row for %s: %v", nested.Id, err)
+		}
+
+		if !strings.HasPrefix(content, ">>"+r1.Id) {
+			log.Fatalf("FAIL: nested reply lost its parent reference, content=%q", content)
+		}
+
+		var underOP int
+		if err := config.DB.QueryRow(`select count(*) from replies where inreplyto=$1 and id=$2`, op.Id, nested.Id).Scan(&underOP); err != nil || underOP != 1 {
+			log.Fatalf("FAIL: nested reply not a direct child of the OP: %d (%v)", underOP, err)
+		}
+
+		log.Println("NESTEDREPLY_OK", nested.Id, "re-parented", r1.Id, "->", op.Id)
+
+	case "announce":
+		if *target == "" {
+			log.Fatal("missing -target (note id)")
+		}
+
+		var recipients []string
+
+		if *to != "" {
+			recipients = strings.Split(*to, ",")
+		} else {
+			followers, err := actor.GetFollower()
+			if err != nil {
+				log.Fatal(err)
+			}
+
+			for _, f := range followers {
+				recipients = append(recipients, f.Id)
+			}
+		}
+
+		if len(recipients) == 0 {
+			log.Fatal("no followers to announce to")
+		}
+
+		ann := activitypub.StandardAnnounce(actor, *target, recipients)
+
+		if err := ann.MakeRequestInbox(); err != nil {
+			log.Fatal(err)
+		}
+
+		log.Println("announced:", *target, "to", recipients)
+
+	default:
+		log.Fatal("unknown -cmd")
+	}
+
+	time.Sleep(10 * time.Second)
+
+	config.Log.Println("driver done")
+}

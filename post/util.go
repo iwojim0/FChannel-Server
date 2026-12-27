@@ -68,8 +68,15 @@ func ParseCommentForReplies(comment string, op string) ([]activitypub.ObjectBase
 		reqActivity := activitypub.Activity{Id: links[i]}
 		_, isValid, err := reqActivity.CheckValid()
 
+		// A quote that can not be dereferenced (a peer that is slow, timed out
+		// or stopped serving the object) is not worth losing the reply for: the
+		// link simply stays unaddressed.
 		if err != nil {
-			return nil, util.MakeError(err, "ParseCommentForReplies")
+			if config.ApDebug {
+				config.Log.Printf("APDEBUG quote %s: %v", links[i], err)
+			}
+
+			continue
 		}
 
 		if isValid {
@@ -268,6 +275,43 @@ func SupportedMIMEType(mime string) bool {
 	return false
 }
 
+// addressRemoteAuthor adds the author of the object at id to obj.To, so that a
+// reply reaches the account holding the conversation instead of the note IRI
+// itself. Both the "inReplyTo" form field and ">>IRI" quotes in the comment can
+// name a remote object. A parent IRI on a standard server (Mastodon, Mitra) is
+// a Note: its webfinger answers 404 and the document carries no inbox, so the
+// author has to be read from the delivered object. When even that fails the
+// post still goes out to the recipients we do know, because losing a reply is
+// worse than losing one addressee.
+func addressRemoteAuthor(obj activitypub.ObjectBase, id string) activitypub.ObjectBase {
+	if id == "" {
+		return obj
+	}
+
+	var activity activitypub.Activity
+	activity.To = append(activity.To, id)
+
+	if local, _ := activity.IsLocal(); local {
+		return obj
+	}
+
+	author, err := activitypub.ResolveAuthor(id)
+
+	if err != nil {
+		if config.ApDebug {
+			config.Log.Printf("APDEBUG reply author %s: %v", id, err)
+		}
+
+		return obj
+	}
+
+	if !util.IsInStringArray(obj.To, author) {
+		obj.To = append(obj.To, author)
+	}
+
+	return obj
+}
+
 func ObjectFromForm(ctx *fiber.Ctx, obj activitypub.ObjectBase) (activitypub.ObjectBase, error) {
 	var err error
 	var file multipart.File
@@ -326,15 +370,12 @@ func ObjectFromForm(ctx *fiber.Ctx, obj activitypub.ObjectBase) (activitypub.Obj
 	}
 
 	if originalPost.Id != "" {
-		if local, _ := activity.IsLocal(); !local {
-			actor, err := activitypub.FingerActor(originalPost.Id)
-			if err == nil { // Keep things moving if it fails
-				if !util.IsInStringArray(obj.To, actor.Id) {
-					obj.To = append(obj.To, actor.Id)
-				}
+		if local, _ := activity.IsLocal(); local {
+			if err != nil {
+				return obj, util.MakeError(err, "ObjectFromForm")
 			}
-		} else if err != nil {
-			return obj, util.MakeError(err, "ObjectFromForm")
+		} else {
+			obj = addressRemoteAuthor(obj, originalPost.Id)
 		}
 	}
 
@@ -369,20 +410,7 @@ func ObjectFromForm(ctx *fiber.Ctx, obj activitypub.ObjectBase) (activitypub.Obj
 		if !has {
 			obj.InReplyTo = append(obj.InReplyTo, e)
 
-			var activity activitypub.Activity
-
-			activity.To = append(activity.To, e.Id)
-
-			if local, _ := activity.IsLocal(); !local {
-				actor, err := activitypub.FingerActor(e.Id)
-				if err != nil {
-					return obj, util.MakeError(err, "ObjectFromForm")
-				}
-
-				if !util.IsInStringArray(obj.To, actor.Id) {
-					obj.To = append(obj.To, actor.Id)
-				}
-			}
+			obj = addressRemoteAuthor(obj, e.Id)
 		}
 	}
 
@@ -614,13 +642,19 @@ func ParseLinkComments(board activitypub.Actor, op string, content string, threa
 			if quoteTitle == "" {
 				obj := activitypub.ObjectBase{Id: parsedLink}
 				col, err := obj.GetCollectionFromPath()
-				if err != nil {
-					return "", util.MakeError(err, "ParseLinkComments")
+
+				// An unresolvable quote (a tombstone, an actor IRI somebody
+				// typed as a link, a peer that stopped serving it) may not take
+				// the whole thread render down.
+				if err != nil && config.ApDebug {
+					config.Log.Printf("APDEBUG quote %s: %v", parsedLink, err)
 				}
 
-				if len(col.OrderedItems) > 0 {
+				if err == nil && len(col.OrderedItems) > 0 {
 					quoteTitle = ParseLinkTitle(board.Outbox, op, col.OrderedItems[0].Content)
-				} else {
+				}
+
+				if quoteTitle == "" {
 					quoteTitle = ParseLinkTitle(board.Outbox, op, parsedLink)
 				}
 			}

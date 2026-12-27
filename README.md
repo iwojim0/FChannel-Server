@@ -80,6 +80,10 @@ and to fix errors reported by `go vet` and make your code better with
 
   `modkey:3358bed397c1f32cf7532fa37a8778`     Set a static modkey instead of one randomly generated on restart.
 
+  `apstandardformat:true`  Enable the standards-compliant ActivityPub wire format for peers detected as non-FChannel software (Mastodon, Mitra, etc.). Off by default; federation with FChannel peers keeps the legacy format. See [Standard ActivityPub federation](#standard-activitypub-federation-opt-in).
+
+  `apdebug:true`  Log verbose ActivityPub inbox/signature/delivery diagnostics to the server log. Off by default.
+
 
   `emailserver:mail.fchan.xyz`
 
@@ -90,6 +94,59 @@ and to fix errors reported by `go vet` and make your code better with
   `emailpass:password`
 
   `emailnotify:email1@so.co, email2@bo.uo`     Comma seperated emails To.
+
+### Standard ActivityPub federation (opt-in)
+
+By default FChannel talks to other FChannel-Server instances using its legacy wire dialect,
+which is unchanged and stays wire-compatible. With `apstandardformat:true`, outgoing
+activities to peers detected as non-FChannel software (via nodeinfo `software.name`, cached
+in the new `peer` table) are delivered in a standards-compliant shape:
+
+- `Follow` carries the target as a plain `object` IRI (no embedded actor object).
+- `Accept`/`Reject` embed the original `Follow` activity, including its `id`.
+- Posts expose the board as `attributedTo`/`audience` (community semantics); the poster's
+  free-text name is kept in a `postername` extension property.
+- Rebroadcasts to standard-server followers go out as FEP-1b12 `Announce` of the note IRI
+  instead of a redelivered `Create`.
+- Outgoing `Create`/`Follow`/`Accept`/`Reject`/`Announce` activities carry an `id`.
+
+Inbound processing is lenient about common JSON-LD shapes (IRI strings where objects are
+expected, single values vs. arrays, object-form `attributedTo`, `icon`/`image`, etc.) and
+processes `Accept`, `Reject`, `Announce`, `Update` and `Undo` activities in board and shared
+inboxes — this works whether or not the flag is enabled.
+
+Related fixes shipped with this work:
+
+- HTTP Signatures: a `Digest` header is sent on all deliveries and verified when present;
+  `keyId` matching accepts fragment-suffixed actor URIs (`...#main-key`); unverifiable
+  `Accept`/`Reject` responses are ignored instead of answered with a `Reject` (this used to
+  create infinite reject storms between two servers).
+- Actor documents publish `endpoints.sharedInbox`; the instance-wide `/inbox` endpoint is a
+  real processor now; boards serve an FEP-1b12 `members` collection at `/:board/members`.
+- `followers`/`following`/`outbox` are served as `OrderedCollection` documents with `id`.
+- Deleted posts answer `410 Gone` with a `Tombstone` document.
+- Webfinger replies use `application/jrd+json`, accept `application/activity+json` and
+  `application/ld+json` self-links when resolving remote actors, and emit an exact
+  `acct:board@instance` subject.
+- NodeInfo no longer returns HTTP 500 on a freshly initialized database.
+- New database objects, applied automatically at startup: `follower.activityid` column and
+  the `peer` table (peer software detection).
+
+Known limitations: activity IRIs (`.../activity/...`) are generated but not served,
+collection pagination (`first`/`next`) is not implemented, and delivery is still
+best-effort with in-process retries rather than a durable queue.
+
+### Federation test harness
+
+`build/integration/` contains a self-contained two-instance test rig: `onebox-start.sh`
+(spins up two servers + two databases in one container; set `APSTD_PEER=<host:port>` to
+pre-seed A's peer detection as standard-format, see `onebox-std.sh`), `flow1.sh` (legacy
+follow / auto-accept / post / remote-cache flow), `flow2.sh` (standard format: Follow-by-IRI,
+Accept confirmation, Announce rebroadcast with remote fetch), `mitrarun.sh` (Mitra-style remote
+actor with array `@context` follow; the `503` argument makes the fake's webfinger fail so only
+AP-native actor-IRI resolution can complete the follow), `analyze3.sh` (state dump). The
+`*-run.sh` wrappers invoke the in-container scripts from outside the builder; `build/env-start.sh`
+creates the builder and `build/run-verify.sh` runs build + unit tests.
 
 ### Customization
 Extra links to external boards, websites, etc... can be appended to the board navigation header by modifying [views/partials/extboards.html](views/partials/extboards.html).  

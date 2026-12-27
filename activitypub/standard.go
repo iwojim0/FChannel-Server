@@ -1,0 +1,363 @@
+package activitypub
+
+import (
+	"encoding/json"
+	"strings"
+
+	"github.com/FChannel0/FChannel-Server/util"
+)
+
+const publicAddress = "https://www.w3.org/ns/activitystreams#Public"
+
+// IsNonActorAddress reports whether an addressing value can not own a
+// followers collection: the public address, an inlined actor document, or
+// one of an actor's own collection endpoints. Mastodon-style implementations
+// list the public address in to/cc, and fetching #Public/followers made every
+// board post emit a failing outbound request plus "failed to get collection"
+// log noise.
+func IsNonActorAddress(id string) bool {
+	if id == "" || id == publicAddress || !strings.HasPrefix(id, "http") {
+		return true
+	}
+
+	for _, suffix := range []string{"/followers", "/following", "/outbox", "/inbox"} {
+		if strings.HasSuffix(id, suffix) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// StandardNoteDocument marshals a board post as the document served at its
+// object IRI. Strict implementations (Mitra/Mastodon via apx) verify that
+// the document fetched from an object IRI declares that IRI as its
+// top-level id and derive visibility from the object's own to/cc; the
+// legacy id-less thread-collection wrapper fails their fetch verification
+// as "invalid URL". Locked posts stay unlisted (no public address).
+func StandardNoteDocument(obj ObjectBase) map[string]interface{} {
+	if locked, _ := obj.IsLocked(); !locked && !util.IsInStringArray(obj.To, publicAddress) {
+		obj.To = append([]string{publicAddress}, obj.To...)
+	}
+
+	return standardObject(obj)
+}
+
+// LooksStandardActivity reports whether a raw incoming activity document
+// could only have been produced by a standard implementation: legacy FChannel
+// always emits a string @context and an embedded actor object, while standard
+// servers (Mastodon, Mitra, ...) emit @context arrays and/or plain actor IRIs.
+func LooksStandardActivity(body []byte) bool {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return false
+	}
+
+	if raw, ok := fields["@context"]; ok {
+		var arr []json.RawMessage
+		if err := json.Unmarshal(raw, &arr); err == nil && len(arr) > 0 {
+			return true
+		}
+	}
+
+	if raw, ok := fields["actor"]; ok {
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil && strings.HasPrefix(s, "http") {
+			return true
+		}
+	}
+
+	return false
+}
+
+// marshalActivityFor serializes an activity for delivery. The legacy
+// representation is byte-identical to the historical FChannel format; the
+// standard representation follows AS2/ActivityPub expectations (object IRI
+// for Follow, embedded Follow for Accept/Reject, actor/attributedTo as IRIs).
+func marshalActivityFor(activity Activity, standard bool) ([]byte, error) {
+	if !standard {
+		return json.MarshalIndent(activity, "", "\t")
+	}
+
+	doc := standardDocument(activity)
+
+	return json.MarshalIndent(doc, "", "\t")
+}
+
+func standardDocument(activity Activity) map[string]interface{} {
+	doc := map[string]interface{}{
+		"@context": "https://www.w3.org/ns/activitystreams",
+		"type":     activity.Type,
+	}
+
+	if activity.Id != "" {
+		doc["id"] = activity.Id
+	}
+
+	if !activity.Published.IsZero() {
+		doc["published"] = activity.Published
+	}
+
+	if activity.Actor != nil && activity.Actor.Id != "" {
+		doc["actor"] = activity.Actor.Id
+	}
+
+	if len(activity.To) > 0 {
+		doc["to"] = activity.To
+	}
+
+	if len(activity.Cc) > 0 {
+		doc["cc"] = activity.Cc
+	}
+
+	if len(activity.Bto) > 0 {
+		doc["bto"] = activity.Bto
+	}
+
+	if activity.Name != "" {
+		doc["name"] = activity.Name
+	}
+
+	if activity.Summary != "" {
+		doc["summary"] = activity.Summary
+	}
+
+	switch activity.Type {
+	case "Follow":
+		if activity.Object.Actor != "" {
+			doc["object"] = activity.Object.Actor
+		}
+	case "Accept", "Reject":
+		if activity.Object.Object != nil {
+			follow := map[string]interface{}{
+				"type":   "Follow",
+				"actor":  activity.Object.Actor,
+				"object": activity.Object.Object.Actor,
+			}
+
+			if activity.Object.Object.Id != "" {
+				follow["id"] = activity.Object.Object.Id
+			}
+
+			doc["object"] = follow
+		} else if activity.Object.Id != "" {
+			doc["object"] = activity.Object.Id
+		}
+	case "Announce":
+		if activity.Object.Id != "" {
+			doc["object"] = activity.Object.Id
+		} else {
+			doc["object"] = standardObject(activity.Object)
+		}
+	default:
+		doc["object"] = standardObject(activity.Object)
+	}
+
+	return doc
+}
+
+// standardObject serializes an object for standard-format delivery, replacing
+// the free-text attributedTo with the owning actor IRI and keeping the
+// anonymous poster display name in an extension property. The group (board)
+// is published as the audience per FEP-1b12.
+func standardObject(obj ObjectBase) map[string]interface{} {
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return map[string]interface{}{"id": obj.Id}
+	}
+
+	var m map[string]interface{}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return map[string]interface{}{"id": obj.Id}
+	}
+
+	if obj.Actor != "" {
+		m["attributedTo"] = obj.Actor
+		m["audience"] = obj.Actor
+
+		if obj.AttributedTo != "" && obj.AttributedTo != obj.Actor {
+			m["postername"] = obj.AttributedTo
+		}
+	}
+
+	// Readers on Mastodon/Mitra render "content" as HTML: a plain-text board
+	// post without paragraphs arrives there as one collapsed line.
+	if content, ok := m["content"].(string); ok {
+		if markup := StandardTextToHTML(content); markup != "" {
+			m["content"] = markup
+		}
+	}
+
+	stripEmptyStandardProps(m)
+
+	return m
+}
+
+// stripEmptyStandardProps removes the zero-value artifacts Go's encoder
+// cannot omit for struct/slice-of-struct fields (empty inReplyTo/preview/
+// replies objects without an id, "0001-01-01" timestamps). Standard
+// implementations (Mitra/Mastodon, apx enums of IRI|Object) reject such
+// propertyless objects with "unexpected value type". Real values, including
+// id-bearing objects, are kept. Attachment entries additionally get the
+// standard document type and the "url"/"mediaType" properties apx requires.
+func stripEmptyStandardProps(m map[string]interface{}) {
+	for key, value := range m {
+		switch key {
+		case "inReplyTo":
+			collapseInReplyTo(m, value)
+		case "preview":
+			if sub, ok := value.(map[string]interface{}); ok {
+				stripEmptyStandardProps(sub)
+
+				if !hasAnyKey(sub, "id", "href", "name", "content") {
+					delete(m, key)
+				}
+			}
+		case "replies":
+			if sub, ok := value.(map[string]interface{}); ok {
+				stripEmptyStandardProps(sub)
+
+				if !hasAnyKey(sub, "id", "totalItems", "items", "orderedItems") {
+					delete(m, key)
+				}
+			}
+		case "published", "updated":
+			if s, ok := value.(string); ok && strings.HasPrefix(s, "0001-01-01") {
+				delete(m, key)
+			}
+		case "attachment", "url", "tag":
+			if arr, ok := value.([]interface{}); ok {
+				for _, item := range arr {
+					if sub, ok := item.(map[string]interface{}); ok {
+						stripEmptyStandardProps(sub)
+
+						if key == "attachment" {
+							standardizeAttachment(sub)
+						}
+					}
+				}
+			}
+		case "object":
+			if sub, ok := value.(map[string]interface{}); ok {
+				stripEmptyStandardProps(sub)
+
+				if !hasAnyKey(sub, "id", "type", "content", "href", "name") {
+					delete(m, key)
+				}
+			}
+		}
+	}
+}
+
+// collapseInReplyTo reduces inReplyTo to a single IRI string: apx-based
+// implementations (Mitra, Mastodon) type it as one IRI-or-object and reject
+// an array — or an id-less object — with "unexpected value type".
+func collapseInReplyTo(m map[string]interface{}, value interface{}) {
+	var first string
+
+	switch v := value.(type) {
+	case string:
+		first = v
+	case []interface{}:
+		for _, item := range v {
+			switch t := item.(type) {
+			case string:
+				if t != "" {
+					first = t
+				}
+			case map[string]interface{}:
+				stripEmptyStandardProps(t)
+
+				if id, ok := t["id"].(string); ok && id != "" {
+					first = id
+				}
+			}
+
+			if first != "" {
+				break
+			}
+		}
+	case map[string]interface{}:
+		stripEmptyStandardProps(v)
+
+		if id, ok := v["id"].(string); ok {
+			first = id
+		}
+	}
+
+	if first == "" {
+		delete(m, "inReplyTo")
+	} else {
+		m["inReplyTo"] = first
+	}
+}
+
+func standardizeAttachment(m map[string]interface{}) {
+	mediatype, _ := m["mediatype"].(string)
+	current, _ := m["type"].(string)
+
+	if current == "" || current == "Attachment" {
+		switch {
+		case strings.HasPrefix(mediatype, "image/"):
+			m["type"] = "Image"
+		case strings.HasPrefix(mediatype, "video/"):
+			m["type"] = "Video"
+		case strings.HasPrefix(mediatype, "audio/"):
+			m["type"] = "Audio"
+		default:
+			m["type"] = "Document"
+		}
+	}
+
+	// apx's media attachment type requires a "url" property and reads the MIME
+	// type as "mediaType"; FChannel stores both in its legacy lowercase
+	// properties, so an attachment carrying only "href" is rejected by
+	// Mitra/Mastodon as "missing field `url`" and the picture never arrives.
+	if href, ok := m["href"].(string); ok && href != "" {
+		if url, has := m["url"].(string); !has || url == "" {
+			m["url"] = href
+		}
+	}
+
+	if mediatype != "" {
+		if mt, has := m["mediaType"].(string); !has || mt == "" {
+			m["mediaType"] = mediatype
+		}
+	}
+}
+
+func hasAnyKey(m map[string]interface{}, keys ...string) bool {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if s, isStr := v.(string); isStr && s == "" {
+				continue
+			}
+
+			return true
+		}
+	}
+
+	return false
+}
+
+// StandardAnnounce builds a FEP-1b12 group rebroadcast (Announce) for the
+// given note addressed to the recipients.
+func StandardAnnounce(actor Actor, noteID string, recipients []string) Activity {
+	var announce Activity
+
+	announce.AtContext.Context = "https://www.w3.org/ns/activitystreams"
+	announce.Type = "Announce"
+	announce.Id = RandomActivityID(actor.Id)
+
+	nActor := actor
+	announce.Actor = &nActor
+
+	note := ObjectBase{}
+	note.Type = ""
+	note.Id = noteID
+	announce.Object = note
+
+	announce.To = recipients
+
+	return announce
+}

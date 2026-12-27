@@ -29,15 +29,70 @@ func (activity Activity) AcceptFollow() Activity {
 	accept.Object.Object = &nNested
 	accept.Object.Object.Actor = activity.Object.Actor
 	accept.Object.Object.Type = "Follow"
-	accept.To = append(accept.To, activity.Object.Actor)
+	accept.Object.Object.Id = activity.Id
+	accept.To = append(accept.To, activity.Actor.Id)
+	accept.Id = RandomActivityID(accept.Actor.Id)
 
 	return accept
+}
+
+// AutoSubscribeBack implements FChannel's optional mutual-follow feature.
+// When a local board has just accepted a Follow (activity is the Accept, so
+// Actor is the board and Object.Actor the new follower) and has
+// auto-subscribe enabled, it follows the requester back. Every remote lookup
+// here is best effort and only logged: a follower on a server that does not
+// expose its following collection must not turn into an inbox error.
+func (activity Activity) AutoSubscribeBack() {
+	alreadyFollowing, err := activity.Actor.IsAlreadyFollowing(activity.Object.Id)
+	if err != nil {
+		config.Log.Printf("autosubscribe isalreadyfollowing(%s): %v", activity.Object.Id, err)
+		return
+	}
+
+	objActor, err := FingerActor(activity.Object.Actor)
+	if err != nil || objActor.Id == "" {
+		return
+	}
+
+	reqActivity := Activity{Id: objActor.Following}
+	remoteActorFollowingCol, err := reqActivity.GetCollection()
+	if err != nil {
+		return
+	}
+
+	alreadyFollow := false
+
+	for _, e := range remoteActorFollowingCol.Items {
+		if e.Id == activity.Actor.Id {
+			alreadyFollow = true
+		}
+	}
+
+	autoSub, err := activity.Actor.GetAutoSubscribe()
+	if err != nil {
+		return
+	}
+
+	if autoSub && !alreadyFollow && alreadyFollowing {
+		followActivity, err := activity.Actor.MakeFollowActivity(activity.Object.Actor)
+		if err != nil {
+			return
+		}
+
+		if err := followActivity.MakeRequestOutbox(); err != nil {
+			config.Log.Printf("autosubscribe outbox: %v", err)
+		}
+	}
 }
 
 func (activity Activity) AddFollowersTo() (Activity, error) {
 	activity.To = append(activity.To, activity.Actor.Id)
 
 	for _, e := range activity.To {
+		if IsNonActorAddress(e) {
+			continue
+		}
+
 		reqActivity := Activity{Id: e + "/followers"}
 		aFollowers, err := reqActivity.GetCollection()
 		if err != nil {
@@ -49,9 +104,26 @@ func (activity Activity) AddFollowersTo() (Activity, error) {
 		}
 
 		// get followers of activity actor
-		for _, k := range aFollowers.Items {
-			activity.To = append(activity.To, k.Id)
-			reqActivity := Activity{Id: k.Id + "/followers"}
+		for _, k := range aFollowers.Entries() {
+			// Mastodon-style follower pages list Follow activities whose
+			// actor property carries the real follower IRI.
+			entry := k.Id
+
+			if k.Actor != "" && k.Actor != k.Id {
+				entry = k.Actor
+			}
+
+			if entry == "" {
+				continue
+			}
+
+			activity.To = append(activity.To, entry)
+
+			if IsNonActorAddress(entry) {
+				continue
+			}
+
+			reqActivity := Activity{Id: entry + "/followers"}
 
 			bFollowers, err := reqActivity.GetCollection()
 			if err != nil {
@@ -60,7 +132,17 @@ func (activity Activity) AddFollowersTo() (Activity, error) {
 
 			// get followers of activity actor followers
 			for _, j := range bFollowers.Items {
-				activity.To = append(activity.To, j.Id)
+				jEntry := j.Id
+
+				if j.Actor != "" && j.Actor != j.Id {
+					jEntry = j.Actor
+				}
+
+				if jEntry == "" {
+					continue
+				}
+
+				activity.To = append(activity.To, jEntry)
 			}
 		}
 	}
@@ -83,6 +165,16 @@ func (activity Activity) AddFollowersTo() (Activity, error) {
 	activity.To = nActivity.To
 
 	return activity, nil
+}
+
+// collectionTypes are the documents that describe a collection rather than a
+// post; an empty one answers an unknown thread IRI and proves nothing.
+var collectionTypes = map[string]bool{
+	"Collection":            true,
+	"OrderedCollection":     true,
+	"CollectionPage":        true,
+	"OrderedCollectionPage": true,
+	"Tombstone":             true,
 }
 
 func (activity Activity) CheckValid() (Collection, bool, error) {
@@ -112,11 +204,26 @@ func (activity Activity) CheckValid() (Collection, bool, error) {
 		return respCollection, false, util.MakeError(err, "CheckValid")
 	}
 
-	if respCollection.AtContext.Context == "https://www.w3.org/ns/activitystreams" && respCollection.OrderedItems[0].Id != "" {
-		return respCollection, true, nil
+	if respCollection.AtContext.Context != "https://www.w3.org/ns/activitystreams" {
+		return respCollection, false, nil
 	}
 
-	return respCollection, false, nil
+	// Legacy FChannel dereferences a post IRI into a thread collection whose
+	// first item proves the post exists. Standard implementations (Mastodon,
+	// Mitra) serve the Note itself at that IRI, without any orderedItems, so
+	// the document declaring the requested IRI as its own id is the only
+	// existence proof available. Indexing OrderedItems[0] unconditionally
+	// here panicked and took the whole instance down whenever somebody quoted
+	// or answered a federated note.
+	if len(respCollection.OrderedItems) > 0 {
+		return respCollection, respCollection.OrderedItems[0].Id != "", nil
+	}
+
+	if collectionTypes[respCollection.Type] {
+		return respCollection, false, nil
+	}
+
+	return respCollection, respCollection.Id != "" && respCollection.Id == activity.Id, nil
 }
 
 func (activity Activity) GetCollection() (Collection, error) {
@@ -136,11 +243,18 @@ func (activity Activity) GetCollection() (Collection, error) {
 	if resp.StatusCode == 200 {
 		defer resp.Body.Close()
 		body, _ := ioutil.ReadAll(resp.Body)
+
+		if config.ApDebug {
+			config.Log.Printf("APDEBUG getcollection %s -> 200, %d bytes", activity.Id, len(body))
+		}
+
 		if len(body) > 0 {
 			if err := json.Unmarshal(body, &nColl); err != nil {
 				return nColl, util.MakeError(err, "GetCollection")
 			}
 		}
+	} else if config.ApDebug {
+		config.Log.Printf("APDEBUG getcollection %s -> %d", activity.Id, resp.StatusCode)
 	}
 
 	return nColl, nil
@@ -206,7 +320,9 @@ func (activity Activity) Reject() Activity {
 	accept.Object.Object = &nNested
 	accept.Object.Object.Actor = activity.Object.Actor
 	accept.Object.Object.Type = "Follow"
+	accept.Object.Object.Id = activity.Id
 	accept.To = append(accept.To, activity.Actor.Id)
+	accept.Id = RandomActivityID(accept.Actor.Id)
 
 	return accept
 }
@@ -246,6 +362,17 @@ func (activity Activity) SetActorFollower() (Activity, error) {
 	}
 
 	if alreadyFollower {
+		// Standard peers never cancel a subscription by repeating the
+		// Follow (that is an Undo's job); redelivered Follows must be
+		// accepted idempotently or the remote queue keeps retrying.
+		// The legacy toggle stays for FChannel peers.
+		if UseStandardFormat(activity.Object.Actor) {
+			activity.Type = "Accept"
+			activity.Summary = activity.Object.Actor + " Follow " + activity.Actor.Id
+
+			return activity, nil
+		}
+
 		query = `delete from follower where id=$1 and follower=$2`
 		if _, err := config.DB.Exec(query, activity.Actor.Id, activity.Object.Actor); err != nil {
 			return activity, util.MakeError(err, "SetFollower")
@@ -256,8 +383,8 @@ func (activity Activity) SetActorFollower() (Activity, error) {
 		return activity, util.MakeError(err, "SetFollower")
 	}
 
-	query = `insert into follower (id, follower) values ($1, $2)`
-	if _, err := config.DB.Exec(query, activity.Actor.Id, activity.Object.Actor); err != nil {
+	query = `insert into follower (id, follower, activityid) values ($1, $2, $3)`
+	if _, err := config.DB.Exec(query, activity.Actor.Id, activity.Object.Actor, activity.Id); err != nil {
 		return activity, util.MakeError(err, "SetFollower")
 	}
 
@@ -341,60 +468,117 @@ func (activity Activity) SetActorFollowing() (Activity, error) {
 }
 
 func (activity Activity) MakeRequestInbox() error {
-	j, _ := json.MarshalIndent(activity, "", "\t")
+	if activity.Actor != nil && activity.Actor.PublicKey.Id == "" && activity.Actor.Id != "" {
+		if nActor, err := GetActorFromDB(activity.Actor.Id); err == nil && nActor.PublicKey.Id != "" {
+			activity.Actor = &nActor
+		}
+	}
 
-	for _, e := range activity.To {
-		if e != activity.Actor.Id {
-			actor := Actor{Id: e, Inbox: e + "/inbox"}
+	recipients := make([]string, 0, len(activity.To)+len(activity.Cc))
 
-			name, instance := GetActorAndInstance(actor.Id)
+	for _, list := range [][]string{activity.To, activity.Cc} {
+		for _, e := range list {
+			if e == activity.Actor.Id {
+				continue
+			}
 
-			if name != "main" && name != "overboard" {
-				go func(actor Actor, activity Activity) error {
-					var status int
-					var try int
+			// Public addresses and collection IRIs are not deliverable
+			// endpoints; followers are expanded individually upstream.
+			if IsNonActorAddress(e) {
+				continue
+			}
 
-					for try != 5 && status != 200 {
-						time.Sleep(time.Duration(try) * time.Minute)
+			seen := false
 
-						req, err := http.NewRequest("POST", actor.Inbox, bytes.NewBuffer(j))
-						if err != nil {
-							return util.MakeError(err, "MakeRequest")
-						}
+			for _, k := range recipients {
+				if k == e {
+					seen = true
+					break
+				}
+			}
 
-						date := time.Now().UTC().Format(time.RFC1123)
-						path := strings.Replace(actor.Inbox, instance, "", 1)
-						re := regexp.MustCompile("https?://(www.)?")
-						path = re.ReplaceAllString(path, "")
-						sig := fmt.Sprintf("(request-target): %s %s\nhost: %s\ndate: %s", "post", path, instance, date)
-						encSig, err := activity.Actor.ActivitySign(sig)
+			if !seen {
+				recipients = append(recipients, e)
+			}
+		}
+	}
 
-						if err != nil {
-							return util.MakeError(err, "MakeRequest")
-						}
+	for _, e := range recipients {
+		inbox := ResolveInbox(e)
 
-						signature := fmt.Sprintf("keyId=\"%s\",headers=\"(request-target) host date\",signature=\"%s\"", activity.Actor.PublicKey.Id, encSig)
+		if config.ApDebug {
+			config.Log.Printf("APDEBUG deliver target=%s inbox=%s", e, inbox)
+		}
 
-						req.Header.Set("Content-Type", config.ActivityStreams)
-						req.Header.Set("Date", date)
-						req.Header.Set("Signature", signature)
-						req.Host = instance
+		name, instance := GetActorAndInstance(inbox)
 
-						resp, err := util.RouteProxy(req)
+		if name != "overboard" {
+			go func(target string, inbox string, activity Activity) error {
+				var status int
+				var try int
 
-						if err != nil {
-							try += 1
-							continue
-						}
+				standard := UseStandardFormat(target)
 
-						status = resp.StatusCode
-						try += 1
+				for try != 5 && !DeliverSucceeded(status) {
+					time.Sleep(time.Duration(try) * time.Minute)
+
+					j, err := marshalActivityFor(activity, standard)
+					if err != nil {
+						return util.MakeError(err, "MakeRequest")
 					}
 
-					return nil
+					req, err := http.NewRequest("POST", inbox, bytes.NewBuffer(j))
+					if err != nil {
+						return util.MakeError(err, "MakeRequest")
+					}
 
-				}(actor, activity)
-			}
+					date := SignatureDate()
+					digest := "SHA-256=" + DigestBody(j)
+					path := strings.Replace(inbox, instance, "", 1)
+					re := regexp.MustCompile("https?://(www.)?")
+					path = re.ReplaceAllString(path, "")
+					sig := fmt.Sprintf("(request-target): %s %s\nhost: %s\ndate: %s\ndigest: %s", "post", path, instance, date, digest)
+					encSig, err := activity.Actor.ActivitySign(sig)
+
+					if err != nil {
+						return util.MakeError(err, "MakeRequest")
+					}
+
+					if config.ApDebug {
+						config.Log.Printf("APDEBUG signing for %s keyId=%q base=%q", inbox, activity.Actor.PublicKey.Id, sig)
+					}
+
+					signature := fmt.Sprintf("keyId=\"%s\",headers=\"(request-target) host date digest\",signature=\"%s\"", activity.Actor.PublicKey.Id, encSig)
+
+					req.Header.Set("Content-Type", config.ActivityStreams)
+					req.Header.Set("Date", date)
+					req.Header.Set("Digest", digest)
+					req.Header.Set("Signature", signature)
+					req.Host = instance
+
+					resp, err := util.RouteProxy(req)
+
+					if err != nil {
+						if config.ApDebug {
+							config.Log.Printf("APDEBUG deliver %s attempt %d error: %v", inbox, try, err)
+						}
+						try += 1
+						continue
+					}
+
+					resp.Body.Close()
+					status = resp.StatusCode
+
+					if config.ApDebug {
+						config.Log.Printf("APDEBUG deliver %s attempt %d standard=%v status %d", inbox, try, standard, status)
+					}
+
+					try += 1
+				}
+
+				return nil
+
+			}(e, inbox, activity)
 		}
 
 		time.Sleep(150 * time.Millisecond)
@@ -404,6 +588,11 @@ func (activity Activity) MakeRequestInbox() error {
 }
 
 func (activity Activity) MakeRequestOutbox() error {
+	if activity.Actor != nil && activity.Actor.PublicKey.Id == "" && activity.Actor.Id != "" {
+		if nActor, err := GetActorFromDB(activity.Actor.Id); err == nil && nActor.PublicKey.Id != "" {
+			activity.Actor = &nActor
+		}
+	}
 	j, _ := json.Marshal(activity)
 
 	if activity.Actor.Outbox == "" {
@@ -414,7 +603,7 @@ func (activity Activity) MakeRequestOutbox() error {
 		var status int
 		var try int
 
-		for try != 5 && status != 200 {
+		for try != 5 && !DeliverSucceeded(status) {
 			time.Sleep(time.Duration(try) * time.Minute)
 
 			req, err := http.NewRequest("POST", activity.Actor.Outbox, bytes.NewBuffer(j))
@@ -427,20 +616,26 @@ func (activity Activity) MakeRequestOutbox() error {
 
 			_, instance := GetActorAndInstance(activity.Actor.Id)
 
-			date := time.Now().UTC().Format(time.RFC1123)
+			date := SignatureDate()
+			digest := "SHA-256=" + DigestBody(j)
 			path := strings.Replace(activity.Actor.Outbox, instance, "", 1)
 			path = re.ReplaceAllString(path, "")
-			sig := fmt.Sprintf("(request-target): %s %s\nhost: %s\ndate: %s", "post", path, instance, date)
+			sig := fmt.Sprintf("(request-target): %s %s\nhost: %s\ndate: %s\ndigest: %s", "post", path, instance, date, digest)
 			encSig, err := activity.Actor.ActivitySign(sig)
 
 			if err != nil {
 				return util.MakeError(err, "MakeRequestOutbox")
 			}
 
-			signature := fmt.Sprintf("keyId=\"%s\",headers=\"(request-target) host date\",signature=\"%s\"", activity.Actor.PublicKey.Id, encSig)
+			if config.ApDebug {
+				config.Log.Printf("APDEBUG signing(outbox) for %s keyId=%q base=%q", activity.Actor.Outbox, activity.Actor.PublicKey.Id, sig)
+			}
+
+			signature := fmt.Sprintf("keyId=\"%s\",headers=\"(request-target) host date digest\",signature=\"%s\"", activity.Actor.PublicKey.Id, encSig)
 
 			req.Header.Set("Content-Type", config.ActivityStreams)
 			req.Header.Set("Date", date)
+			req.Header.Set("Digest", digest)
 			req.Header.Set("Signature", signature)
 			req.Host = instance
 
@@ -451,6 +646,7 @@ func (activity Activity) MakeRequestOutbox() error {
 				continue
 			}
 
+			resp.Body.Close()
 			status = resp.StatusCode
 			try += 1
 		}

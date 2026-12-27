@@ -145,6 +145,7 @@ func GetActivityFromJson(ctx *fiber.Ctx) (Activity, error) {
 		}
 
 		nActivity.AtContext.Context = "https://www.w3.org/ns/activitystreams"
+		nActivity.Id = respActivity.Id
 		nActivity.Type = nType
 		nActivity.Actor = &actor
 		nActivity.Published = respActivity.Published
@@ -210,6 +211,7 @@ func GetObjectFromJson(obj []byte) (ObjectBase, error) {
 			}
 
 			lObj.Id = arrContext.Object
+			lObj.Actor = arrContext.Object
 			nObj = lObj
 			break
 		}
@@ -307,12 +309,7 @@ func GetActorCollectionReq(collection string) (Collection, error) {
 	}
 
 	// TODO: rewrite this for fiber
-	pass := "FIXME"
-	//_, pass := GetPasswordFromSession(r)
-
 	req.Header.Set("Accept", config.ActivityStreams)
-
-	req.Header.Set("Authorization", "Basic "+pass)
 
 	resp, err := util.RouteProxy(req)
 
@@ -470,7 +467,7 @@ func GetToFromJson(to []byte) ([]string, error) {
 }
 
 func GetActorAndInstance(path string) (string, string) {
-	re := regexp.MustCompile(`([@]?([\w\d.-_]+)[@](.+))`)
+	re := regexp.MustCompile(`([@]?([\w\d._-]+)[@](.+))`)
 	atFormat := re.MatchString(path)
 
 	if atFormat {
@@ -495,8 +492,15 @@ func GetActorAndInstance(path string) (string, string) {
 	if httpFormat {
 		match := re.FindStringSubmatch(path)
 		if len(match) > 3 {
-			if match[4] == "users" {
-				return match[6], match[3]
+			// Platforms that namespace their actor ids carry the handle in the
+			// second segment (/users/alice, /actors/01HX, /accounts/x,
+			// /channel/x, /profile/x). Anything else keeps the legacy FChannel
+			// semantics where the first segment is the board name.
+			switch match[4] {
+			case "users", "actors", "accounts", "channel", "profile":
+				if match[6] != "" {
+					return match[6], match[3]
+				}
 			}
 
 			return match[4], match[3]

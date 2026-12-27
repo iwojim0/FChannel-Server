@@ -1,0 +1,774 @@
+package activitypub
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+const mastodonNote = `{
+  "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
+  "id": "https://example.social/users/alice/statuses/109236017026",
+  "type": "Note",
+  "inReplyTo": "https://other.example/posts/99",
+  "published": "2025-01-01T00:00:00Z",
+  "url": "https://example.social/@alice/109236017026",
+  "attributedTo": {"type": "Person", "id": "https://example.social/users/alice", "name": "alice"},
+  "to": ["https://www.w3.org/ns/activitystreams#Public"],
+  "cc": ["https://example.social/users/alice/followers", "https://example.social/users/bob"],
+  "content": "<p>hello world</p>",
+  "attachment": [],
+  "tag": [],
+  "replies": "https://example.social/users/alice/statuses/109236017026/replies"
+}`
+
+func TestMastodonNoteNormalizes(t *testing.T) {
+	note, err := GetObjectFromJson([]byte(mastodonNote))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if note.Type != "Note" || note.Id != "https://example.social/users/alice/statuses/109236017026" {
+		t.Fatalf("id/type lost: %+v", note)
+	}
+
+	if note.AttributedTo != "https://example.social/users/alice" {
+		t.Fatalf("object attributedTo did not reduce to IRI, got %q", note.AttributedTo)
+	}
+
+	if note.Replies.Id != "https://example.social/users/alice/statuses/109236017026/replies" {
+		t.Fatalf("string replies did not normalize into {id}: %+v", note.Replies)
+	}
+
+	if len(note.InReplyTo) != 1 || note.InReplyTo[0].Id != "https://other.example/posts/99" {
+		t.Fatalf("string inReplyTo did not normalize: %+v", note.InReplyTo)
+	}
+
+	if len(note.To) != 1 || note.To[0] != "https://www.w3.org/ns/activitystreams#Public" {
+		t.Fatalf("to array lost: %+v", note.To)
+	}
+
+	if len(note.Cc) != 2 {
+		t.Fatalf("cc array lost: %+v", note.Cc)
+	}
+
+	if len(note.Url) != 1 || note.Url[0].Href != "https://example.social/@alice/109236017026" {
+		t.Fatalf("string url did not normalize: %+v", note.Url)
+	}
+}
+
+func TestObjectUnmarshalIsIdempotentOnLegacy(t *testing.T) {
+	legacy := `{"type":"Announce","actor":"http://localhost:8081/actor/4","content":"hi","to":["https://www.w3.org/ns/activitystreams#Public"],"preview":{"id":"http://localhost:8081/media/1.png"}}`
+
+	out, err := normalizeObjectJSON([]byte(legacy))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(out) != legacy {
+		t.Fatalf("normalization rewrote a legacy document:\n%s", out)
+	}
+
+	var obj ObjectBase
+	if err := json.Unmarshal([]byte(legacy), &obj); err != nil {
+		t.Fatal(err)
+	}
+
+	if obj.Type != "Announce" || obj.Actor != "http://localhost:8081/actor/4" || len(obj.To) != 1 {
+		t.Fatalf("legacy document shape lost: %+v", obj)
+	}
+
+	if obj.Preview == nil || obj.Preview.Id != "http://localhost:8081/media/1.png" {
+		t.Fatalf("legacy preview dropped: %+v", obj.Preview)
+	}
+}
+
+func TestStringObjectNormalizesToId(t *testing.T) {
+	var obj ObjectBase
+	if err := json.Unmarshal([]byte(`{"type":"Announce","actor":"https://example.social/actor","object":"https://example.social/posts/1"}`), &obj); err != nil {
+		t.Fatal(err)
+	}
+
+	if obj.Object == nil || obj.Object.Id != "https://example.social/posts/1" {
+		t.Fatalf("string object not resolved: %+v", obj.Object)
+	}
+}
+
+func TestAcceptFollowTargetsFollower(t *testing.T) {
+	follow := Activity{}
+	follow.Type = "Follow"
+	follow.Id = "https://mitra.example/activities/follow/1"
+	follow.Actor = &Actor{Id: "https://mitra.example/actors/alice"}
+	follow.Object = ObjectBase{Actor: "http://localhost:8081/actor/20"}
+
+	result := follow.AcceptFollow()
+
+	if len(result.To) != 1 || result.To[0] != "https://mitra.example/actors/alice" {
+		t.Fatalf("accept must be addressed to follower, to=%v", result.To)
+	}
+
+	if result.Id == "" {
+		t.Fatal("accept activity missing id")
+	}
+
+	if result.Actor == nil || result.Actor.Id != "http://localhost:8081/actor/20" {
+		t.Fatalf("accept actor must be the board, got %+v", result.Actor)
+	}
+
+	if result.Object.Object == nil || result.Object.Object.Type != "Follow" {
+		t.Fatal("accept must embed the follow")
+	}
+
+	if result.Object.Object.Id != follow.Id {
+		t.Fatalf("embedded follow must carry the request id, got %q", result.Object.Object.Id)
+	}
+}
+
+func TestStandardFollowHasIriObject(t *testing.T) {
+	follow := Activity{}
+	follow.Id = "http://localhost:8081/actor/20/activity/1"
+	follow.Type = "Follow"
+	follow.Actor = &Actor{Id: "http://localhost:8081/actor/20"}
+	follow.Object = ObjectBase{Actor: "https://mitra.example/actors/bob"}
+
+	out, err := marshalActivityFor(follow, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatal(err)
+	}
+
+	if obj, ok := m["object"].(string); !ok || obj != "https://mitra.example/actors/bob" {
+		t.Fatalf("standard Follow object must be an IRI string, got %T: %v", m["object"], m["object"])
+	}
+
+	if m["id"] != "http://localhost:8081/actor/20/activity/1" {
+		t.Fatalf("standard Follow must carry id, got %v", m["id"])
+	}
+}
+
+func TestStandardAcceptEmbedsFollow(t *testing.T) {
+	follow := Activity{}
+	follow.Type = "Follow"
+	follow.Id = "https://mitra.example/activities/follow/1"
+	follow.Actor = &Actor{Id: "https://mitra.example/actors/alice"}
+	follow.Object = ObjectBase{Actor: "http://localhost:8081/actor/20"}
+
+	accept := follow.AcceptFollow()
+
+	out, err := marshalActivityFor(accept, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatal(err)
+	}
+
+	obj, ok := m["object"].(map[string]any)
+	if !ok {
+		t.Fatalf("standard Accept must embed Follow object, got %T", m["object"])
+	}
+
+	if obj["type"] != "Follow" || obj["id"] != follow.Id {
+		t.Fatalf("embedded follow wrong: %v", obj)
+	}
+
+	if obj["actor"] != "https://mitra.example/actors/alice" || obj["object"] != "http://localhost:8081/actor/20" {
+		t.Fatalf("embedded follow actor/object wrong: %v", obj)
+	}
+}
+
+func TestLegacyMarshalUnchanged(t *testing.T) {
+	announce := Activity{}
+	announce.AtContext.Context = "https://www.w3.org/ns/activitystreams"
+	announce.Type = "Announce"
+	announce.Actor = &Actor{Id: "http://localhost:8081/actor/4"}
+	announce.Object = ObjectBase{
+		Type:         "Note",
+		Id:           "http://localhost:8081/actor/4/post/1",
+		Actor:        "http://localhost:8081/actor/4",
+		AttributedTo: "gus",
+		Name:         "thread",
+		Content:      "text",
+		To:           []string{"https://www.w3.org/ns/activitystreams#Public"},
+	}
+
+	outLegacy, err := marshalActivityFor(announce, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	legacy, err := json.MarshalIndent(announce, "", "\t")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(outLegacy) != string(legacy) {
+		t.Fatal("legacy marshal changed; wire compatibility with other FChannel-Server instances broken")
+	}
+}
+
+func TestStandardAnnounceHasIriObject(t *testing.T) {
+	board := Actor{Id: "http://localhost:8081/actor/5"}
+
+	announce := StandardAnnounce(board, "http://localhost:8081/actor/9/post/57", []string{"https://mitra.example/actors/carol"})
+
+	out, err := marshalActivityFor(announce, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatal(err)
+	}
+
+	if m["type"] != "Announce" || m["object"] != "http://localhost:8081/actor/9/post/57" {
+		t.Fatalf("standard Announce must reference note by IRI: %v", m)
+	}
+
+	if m["actor"] != "http://localhost:8081/actor/5" || m["id"] == nil || m["id"] == "" {
+		t.Fatalf("standard Announce must carry actor and id: %v", m)
+	}
+}
+
+func TestStandardObjectAttributesBoard(t *testing.T) {
+	note := ObjectBase{}
+	note.Type = "Note"
+	note.Id = "http://localhost:8081/actor/4/post/123"
+	note.Actor = "http://localhost:8081/actor/4"
+	note.AttributedTo = "gus"
+	note.Content = "hello"
+
+	m := standardObject(note)
+
+	if m["attributedTo"] != "http://localhost:8081/actor/4" {
+		t.Fatalf("anonymous post must be attributed to board, got %v", m["attributedTo"])
+	}
+
+	if m["audience"] != "http://localhost:8081/actor/4" {
+		t.Fatalf("audience must be community actor, got %v", m["audience"])
+	}
+
+	if m["postername"] != "gus" {
+		t.Fatalf("original attributedTo lost, postername=%v", m["postername"])
+	}
+}
+
+func TestActorParsesMitraDocument(t *testing.T) {
+	doc := []byte(`{"@context":"https://www.w3.org/ns/activitystreams","type":"Person","id":"https://mitra.example/actors/01HX","preferredUsername":"alice","inbox":"https://mitra.example/inbox/01HX","outbox":"https://mitra.example/outbox/01HX","endpoints":{"sharedInbox":"https://mitra.example/inbox/shared"},"publicKey":{"id":"https://mitra.example/actors/01HX#main-key","owner":"https://mitra.example/actors/01HX","publicKeyPem":"-----BEGIN-----"}}`)
+
+	actor, err := GetActorFromJson(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if actor.Id != "https://mitra.example/actors/01HX" || actor.PreferredUsername != "alice" {
+		t.Fatalf("bad parse: %+v", actor)
+	}
+
+	if actor.Endpoints == nil || actor.Endpoints.SharedInbox != "https://mitra.example/inbox/shared" {
+		t.Fatalf("sharedInbox not parsed: %+v", actor.Endpoints)
+	}
+
+	if actor.PublicKey.Id == "" || actor.PublicKey.PublicKeyPem == "" {
+		t.Fatalf("publicKey not parsed: %+v", actor.PublicKey)
+	}
+}
+
+func TestActorParsesArrayContext(t *testing.T) {
+	doc := []byte(`{"@context":["https://www.w3.org/ns/activitystreams","https://w3id.org/security/v1",{"to":{"@id":"to","@type":"@id"}}],"type":"Person","id":"https://mitra.example/actors/01HX","inbox":"https://mitra.example/inbox/01HX","publicKey":{"id":"https://mitra.example/actors/01HX#main-key","publicKeyPem":"-----BEGIN-----"}}`)
+
+	actor, err := GetActorFromJson(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if actor.Id != "https://mitra.example/actors/01HX" || actor.Context != "https://www.w3.org/ns/activitystreams" {
+		t.Fatalf("array @context not handled: %+v", actor)
+	}
+}
+
+func TestCollectionParsesMastodonFollowerPage(t *testing.T) {
+	page := []byte(`{"@context":["https://www.w3.org/ns/activitystreams","https://w3id.org/security/v1"],"id":"https://mastodon.example/users/alice/followers","type":"OrderedCollection","totalItems":2,"orderedItems":["https://other.example/users/bob","https://third.example/actors/carol"]}`)
+
+	var coll Collection
+	if err := json.Unmarshal(page, &coll); err != nil {
+		t.Fatal(err)
+	}
+
+	if coll.Type != "OrderedCollection" || coll.TotalItems != 2 {
+		t.Fatalf("collection header lost: %+v", coll)
+	}
+
+	if len(coll.OrderedItems) != 2 || coll.OrderedItems[0].Id != "https://other.example/users/bob" {
+		t.Fatalf("string items not resolved: %+v", coll.OrderedItems)
+	}
+}
+
+func TestCollectionKeepsActorObject(t *testing.T) {
+	doc := []byte(`{"@context":"https://www.w3.org/ns/activitystreams","type":"OrderedCollection","actor":{"type":"Service","id":"http://localhost:8081/fedi","name":"fedi"},"totalItems":1}`)
+
+	var coll Collection
+	if err := json.Unmarshal(doc, &coll); err != nil {
+		t.Fatal(err)
+	}
+
+	if coll.Actor.Id != "http://localhost:8081/fedi" || coll.Actor.Name != "fedi" {
+		t.Fatalf("embedded actor object lost: %+v", coll.Actor)
+	}
+}
+
+func TestGetActorAndInstanceMitraIRIs(t *testing.T) {
+	cases := []struct {
+		path string
+		name string
+		host string
+	}{
+		{"https://mitra.example/actors/01HX8YKG8R", "01HX8YKG8R", "mitra.example"},
+		{"https://mastodon.example/users/alice", "alice", "mastodon.example"},
+		{"https://peertube.example/accounts/root", "root", "peertube.example"},
+		{"https://hubzilla.example/channel/nick", "nick", "hubzilla.example"},
+		{"http://localhost:3010/board-a", "board-a", "localhost:3010"},
+		{"board-a@localhost:3010", "board-a", "localhost:3010"},
+		{"http://iwojimagzktuisvveh6zjuv453wm6rnch6oefof66mt7nuoxn4nliwqd.onion/users/iwojima", "iwojima", "iwojimagzktuisvveh6zjuv453wm6rnch6oefof66mt7nuoxn4nliwqd.onion"},
+	}
+
+	for _, c := range cases {
+		actor, instance := GetActorAndInstance(c.path)
+		if actor != c.name || instance != c.host {
+			t.Fatalf("GetActorAndInstance(%q) = (%q,%q), want (%q,%q)", c.path, actor, instance, c.name, c.host)
+		}
+	}
+}
+
+func TestDeliverSucceeded(t *testing.T) {
+	cases := map[int]bool{
+		200: true,
+		201: true,
+		202: true, // Mitra/Mastodon inbox answer
+		299: true,
+		100: false,
+		301: false,
+		401: false,
+		404: false,
+		500: false,
+		0:   false,
+	}
+
+	for status, want := range cases {
+		if got := DeliverSucceeded(status); got != want {
+			t.Fatalf("DeliverSucceeded(%d) = %v, want %v", status, got, want)
+		}
+	}
+}
+
+func TestSignatureDateIsHTTPCanon(t *testing.T) {
+	date := SignatureDate()
+
+	if _, err := time.Parse("Mon, 02 Jan 2006 15:04:05 GMT", date); err != nil {
+		t.Fatalf("SignatureDate %q is not the literal-GMT IMF-fixdate Mitra parses: %v", date, err)
+	}
+
+	if strings.HasSuffix(date, "UTC") {
+		t.Fatalf("SignatureDate %q carries the UTC suffix strict verifiers reject", date)
+	}
+}
+
+func TestLooksStandardActivity(t *testing.T) {
+	legacy := `{"@context":"https://www.w3.org/ns/activitystreams","type":"Follow","actor":{"id":"http://x/actor/1","preferredUsername":"a"},"object":{"actor":"http://y/board"},"to":["http://y/board"]}`
+	arrayCtx := `{"@context":["https://www.w3.org/ns/activitystreams","https://w3id.org/security/v1"],"type":"Follow","actor":{"id":"http://x/actor/1"},"object":"http://y/board"}`
+	actorIRI := `{"@context":"https://www.w3.org/ns/activitystreams","type":"Create","actor":"http://x/users/a","object":{"type":"Note","id":"http://x/n/1"}}`
+
+	if LooksStandardActivity([]byte(legacy)) {
+		t.Fatal("legacy document misdetected as standard")
+	}
+
+	if !LooksStandardActivity([]byte(arrayCtx)) {
+		t.Fatal("array @context not detected as standard")
+	}
+
+	if !LooksStandardActivity([]byte(actorIRI)) {
+		t.Fatal("string actor not detected as standard")
+	}
+}
+
+func TestUndoFollowInfoStandardShape(t *testing.T) {
+	// Mitra/Mastodon embed the Follow with the target as a string IRI,
+	// which normalization turns into {id: ...}.
+	act := Activity{
+		Actor: &Actor{Id: "http://mitra.example/users/i"},
+		Object: ObjectBase{
+			Type:  "Follow",
+			Actor: "http://mitra.example/users/i",
+			Object: &NestedObjectBase{
+				Id: "http://fchan.example/fedi",
+			},
+		},
+	}
+
+	follower, target := undoFollowInfo(act)
+
+	if follower != "http://mitra.example/users/i" || target != "http://fchan.example/fedi" {
+		t.Fatalf("standard Undo not resolved: (%q,%q)", follower, target)
+	}
+}
+
+func TestUndoFollowInfoLegacyWrapper(t *testing.T) {
+	act := Activity{
+		Actor: &Actor{Id: "http://fchan.example/actor/7"},
+		Object: ObjectBase{
+			Object: &NestedObjectBase{
+				Type:  "Follow",
+				Actor: "http://remote.example/actor/3",
+				Object: &NestedObjectBase{
+					Id: "http://fchan.example/board",
+				},
+			},
+		},
+	}
+
+	follower, target := undoFollowInfo(act)
+
+	if follower != "http://remote.example/actor/3" || target != "http://fchan.example/board" {
+		t.Fatalf("legacy wrapper Undo not resolved: (%q,%q)", follower, target)
+	}
+}
+
+func TestUndoFollowInfoRejectsGarbage(t *testing.T) {
+	act := Activity{
+		Actor:  &Actor{Id: "http://x/actor/1"},
+		Object: ObjectBase{Type: "Note", Id: ""},
+	}
+
+	follower, target := undoFollowInfo(act)
+
+	if follower != "" || target != "" {
+		t.Fatalf("non-Follow Undo must resolve to nothing, got (%q,%q)", follower, target)
+	}
+}
+
+func TestStandardObjectStripsEmptyArtifacts(t *testing.T) {
+	// Mirrors the live production note: root post whose zero-value
+	// InReplyTo/Preview/Replies fields Go's encoder cannot omit.
+	obj := ObjectBase{
+		Type:     "Note",
+		Id:       "http://fchan.example/fedi/83ST1G29",
+		Name:     "тест",
+		Content:  "первый пошел",
+		Actor:    "http://fchan.example/fedi",
+		InReplyTo: []ObjectBase{{}},
+		Preview:   &NestedObjectBase{},
+		Attachment: []ObjectBase{
+			{
+				Id:        "http://fchan.example/fedi/VHLGS1HK",
+				Type:      "Attachment",
+				Href:      "http://fchan.example/public/1798364281.jpg",
+				MediaType: "image/jpeg",
+				Name:      "jbo.jpg",
+				Size:      43911,
+			},
+		},
+	}
+
+	act := Activity{Type: "Create", Object: obj}
+
+	j, err := marshalActivityFor(act, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var doc map[string]interface{}
+	if err := json.Unmarshal(j, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	note, ok := doc["object"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("object missing: %s", string(j))
+	}
+
+	for _, key := range []string{"inReplyTo", "preview", "replies", "published", "updated"} {
+		if _, present := note[key]; present {
+			t.Fatalf("empty %q leaked into standard note: %s", key, string(j))
+		}
+	}
+
+	if note["attributedTo"] != "http://fchan.example/fedi" || note["audience"] != "http://fchan.example/fedi" {
+		t.Fatalf("board attribution lost: %+v", note)
+	}
+
+	att, ok := note["attachment"].([]interface{})
+	if !ok || len(att) != 1 {
+		t.Fatalf("attachment lost: %+v", note["attachment"])
+	}
+
+	entry := att[0].(map[string]interface{})
+
+	if entry["type"] != "Image" {
+		t.Fatalf("attachment type not standardized: %v", entry["type"])
+	}
+
+	for _, key := range []string{"replies", "preview", "inReplyTo", "published", "updated"} {
+		if _, present := entry[key]; present {
+			t.Fatalf("empty %q leaked into attachment: %s", key, string(j))
+		}
+	}
+}
+
+func TestStandardObjectKeepsRealProps(t *testing.T) {
+	obj := ObjectBase{
+		Type:      "Note",
+		Id:        "http://fchan.example/fedi/AAA",
+		Content:   "reply",
+		Actor:     "http://fchan.example/fedi",
+		InReplyTo: []ObjectBase{{Id: "http://fchan.example/fedi/OP"}},
+		Preview:   &NestedObjectBase{Id: "http://fchan.example/public/prev.jpg"},
+	}
+	obj.Replies = CollectionBase{Id: "http://fchan.example/fedi/AAA/replies", TotalItems: 3}
+	obj.Published = time.Now().UTC()
+
+	act := Activity{Type: "Create", Object: obj}
+
+	j, err := marshalActivityFor(act, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var doc map[string]interface{}
+	if err := json.Unmarshal(j, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	note := doc["object"].(map[string]interface{})
+
+	if note["inReplyTo"] != "http://fchan.example/fedi/OP" {
+		t.Fatalf("inReplyTo did not collapse to a single IRI: %v", note["inReplyTo"])
+	}
+
+	preview, ok := note["preview"].(map[string]interface{})
+	if !ok || preview["id"] != "http://fchan.example/public/prev.jpg" {
+		t.Fatalf("real preview dropped: %s", string(j))
+	}
+
+	replies, ok := note["replies"].(map[string]interface{})
+	if !ok || replies["id"] == nil {
+		t.Fatalf("real replies dropped: %s", string(j))
+	}
+
+	if note["published"] == nil {
+		t.Fatalf("real published dropped: %s", string(j))
+	}
+}
+
+func TestStandardAttachmentCarriesUrlAndMediaType(t *testing.T) {
+	obj := ObjectBase{
+		Type:  "Note",
+		Id:    "http://fchan.example/fedi/QP8WQSOH",
+		Actor: "http://fchan.example/fedi",
+		Attachment: []ObjectBase{
+			{
+				Type:      "Image",
+				Name:      "jbo.jpg",
+				Href:      "http://fchan.example/public/1798364281.jpg",
+				MediaType: "image/jpeg",
+			},
+		},
+	}
+
+	j, err := marshalActivityFor(Activity{Type: "Create", Object: obj}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var doc map[string]interface{}
+	if err := json.Unmarshal(j, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, ok := doc["object"].(map[string]interface{})["attachment"].([]interface{})
+	if !ok || len(entries) != 1 {
+		t.Fatalf("attachment lost: %s", string(j))
+	}
+
+	entry := entries[0].(map[string]interface{})
+
+	// apx's MediaAttachment rejects the whole note attachment with
+	// "missing field `url`" when the media IRI only sits in "href".
+	if entry["url"] != "http://fchan.example/public/1798364281.jpg" {
+		t.Fatalf("attachment url missing: %v", entry["url"])
+	}
+
+	if entry["mediaType"] != "image/jpeg" {
+		t.Fatalf("attachment mediaType missing: %v", entry["mediaType"])
+	}
+}
+
+func TestIncomingMitraAttachmentParsesToHref(t *testing.T) {
+	// apx emits a single Document (not an array) whose media IRI is "url"
+	// and whose MIME type is the camelCased "mediaType".
+	note := `{
+  "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
+  "type": "Note",
+  "id": "http://127.0.0.1:3030/objects/01a2b758-5cfb-7260-87af-833e9537a353",
+  "attributedTo": "http://127.0.0.1:3030/actors/mitra",
+  "inReplyTo": "http://127.0.0.1:3010/fedi/QP8WQSOH",
+  "content": "reply with media",
+  "attachment": {
+    "type": "Document",
+    "mediaType": "image/jpeg",
+    "name": "jbo.jpg",
+    "url": "http://127.0.0.1:3030/media/272572c1-6d26-4f57-8a2b-1d75c9b99c93.jpg"
+  }
+}`
+
+	obj, err := GetObjectFromJson([]byte(note))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(obj.Attachment) != 1 {
+		t.Fatalf("single attachment document did not normalize into an array: %+v", obj.Attachment)
+	}
+
+	att := obj.Attachment[0]
+
+	if att.Href != "http://127.0.0.1:3030/media/272572c1-6d26-4f57-8a2b-1d75c9b99c93.jpg" {
+		t.Fatalf("attachment url did not reach href: %+v", att)
+	}
+
+	if att.MediaType != "image/jpeg" {
+		t.Fatalf("mediaType did not reach mediatype: %+v", att)
+	}
+
+	if len(att.Url) != 1 || att.Url[0].Href != att.Href {
+		t.Fatalf("attachment url shape lost: %+v", att.Url)
+	}
+
+	// apx sends no "id" for media attachments; the cached media row is keyed
+	// by it, so it has to be derived from the media IRI.
+	if att.Id != att.Href {
+		t.Fatalf("attachment id was not derived from the media url: %+v", att)
+	}
+}
+
+func TestCheckValidAcceptsStandardNoteDocument(t *testing.T) {
+	// The self IRI is derived from the request so the document can declare the
+	// exact id the caller asked for, like Mastodon and Mitra do.
+	documents := map[string]func(iri string) string{
+		"/note": func(iri string) string {
+			return `{"@context":["https://www.w3.org/ns/activitystreams","https://w3id.org/security/v1"],"type":"Note","id":"` + iri + `","content":"hi"}`
+		},
+		"/other": func(string) string {
+			return `{"@context":["https://www.w3.org/ns/activitystreams"],"type":"Note","id":"http://elsewhere.example/objects/1","content":"hi"}`
+		},
+		"/empty": func(iri string) string {
+			return `{"@context":["https://www.w3.org/ns/activitystreams"],"type":"OrderedCollection","id":"` + iri + `","totalItems":0}`
+		},
+		"/legacy": func(iri string) string {
+			return `{"@context":"https://www.w3.org/ns/activitystreams","type":"OrderedCollection","id":"` + iri + `","orderedItems":[{"id":"` + iri + `","type":"Note","content":"hi"}]}`
+		},
+		"/broken": func(string) string { return `` },
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		build, known := documents[r.URL.Path]
+		if !known {
+			http.NotFound(w, r)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/activity+json")
+		_, err := w.Write([]byte(build("http://" + r.Host + r.URL.Path)))
+
+		if err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+
+	for _, tc := range []struct {
+		path    string
+		valid   bool
+		wantErr bool
+		why     string
+	}{
+		{"/note", true, false, "standard Note declaring the fetched IRI"},
+		{"/other", false, false, "document claiming a different id"},
+		{"/empty", false, false, "collection without items"},
+		{"/legacy", true, false, "legacy thread collection"},
+		{"/broken", false, true, "unparseable body"},
+	} {
+		activity := Activity{Id: server.URL + tc.path}
+
+		_, isValid, err := activity.CheckValid()
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("%s: expected an error", tc.why)
+			}
+
+			continue
+		}
+
+		if err != nil {
+			t.Fatalf("%s: %v", tc.why, err)
+		}
+
+		if isValid != tc.valid {
+			t.Fatalf("%s: expected valid=%v, got %v", tc.why, tc.valid, isValid)
+		}
+	}
+}
+
+func TestActorDocumentNeedsADeliveryEndpoint(t *testing.T) {
+	// Mastodon and Mitra answer a post IRI with a Note that has an "id"; it is
+	// not an actor, and treating it as one sent replies to <note>/inbox.
+	note := Actor{Id: "http://mitra.example/objects/01a2b758", Type: "Note"}
+	if note.IsActorDocument() {
+		t.Fatal("a bare note document must not pass as an actor")
+	}
+
+	inboxed := Actor{Id: "http://mitra.example/users/a", Inbox: "http://mitra.example/users/a/inbox"}
+	if !inboxed.IsActorDocument() {
+		t.Fatal("an actor with an inbox must be accepted")
+	}
+
+	signed := Actor{Id: "http://mitra.example/users/a", PublicKey: PublicKeyPem{Id: "http://mitra.example/users/a#main-key"}}
+	if !signed.IsActorDocument() {
+		t.Fatal("an actor with a public key must be accepted")
+	}
+}
+
+func TestIsNonActorAddressSkipsNonDeliverableAudiences(t *testing.T) {
+	for _, id := range []string{
+		"",
+		publicAddress,
+		"http://127.0.0.1:3030/actors/mitra/followers",
+		"http://127.0.0.1:3030/actors/mitra/following",
+		"http://127.0.0.1:3030/actors/mitra/outbox",
+		"http://127.0.0.1:3030/actors/mitra/inbox",
+		"not-an-iri",
+	} {
+		if !IsNonActorAddress(id) {
+			t.Fatalf("%q must not be treated as an actor", id)
+		}
+	}
+
+	for _, id := range []string{
+		"http://127.0.0.1:3030/actors/mitra",
+		"http://127.0.0.1:3010/fedi",
+		"http://127.0.0.1:3030/objects/01a2b758-5cfb-7260-87af-833e9537a353",
+	} {
+		if IsNonActorAddress(id) {
+			t.Fatalf("%q must stay deliverable", id)
+		}
+	}
+}

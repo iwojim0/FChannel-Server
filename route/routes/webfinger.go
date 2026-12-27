@@ -41,15 +41,16 @@ func Webfinger(c *fiber.Ctx) error {
 	var finger activitypub.Webfinger
 	var link activitypub.WebfingerLink
 
-	finger.Subject = "acct:" + actorDomain[0] + "@" + actorDomain[1]
 	link.Rel = "self"
 	link.Type = "application/activity+json"
 	link.Href = config.TP + "" + actorDomain[1] + "" + actorDomain[0]
+
+	finger.Subject = "acct:" + strings.TrimPrefix(actorDomain[0], "/") + "@" + actorDomain[1]
 
 	finger.Links = append(finger.Links, link)
 
 	enc, _ := json.Marshal(finger)
 
-	c.Set("Content-Type", config.ActivityStreams)
+	c.Set("Content-Type", "application/jrd+json")
 	return c.Send(enc)
 }

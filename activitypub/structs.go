@@ -71,18 +71,24 @@ type CcOjectString struct {
 }
 
 type Actor struct {
-	Type              string       `json:"type,omitempty"`
-	Id                string       `json:"id,omitempty"`
-	Inbox             string       `json:"inbox,omitempty"`
-	Outbox            string       `json:"outbox,omitempty"`
-	Following         string       `json:"following,omitempty"`
-	Followers         string       `json:"followers,omitempty"`
-	Name              string       `json:"name,omitempty"`
-	PreferredUsername string       `json:"preferredUsername,omitempty"`
-	PublicKey         PublicKeyPem `json:"publicKey,omitempty"`
-	Summary           string       `json:"summary,omitempty"`
-	AuthRequirement   []string     `json:"authrequirement,omitempty"`
-	Restricted        bool         `json:"restricted"`
+	Context           string         `json:"@context,omitempty"`
+	Type              string         `json:"type,omitempty"`
+	Id                string         `json:"id,omitempty"`
+	Inbox             string         `json:"inbox,omitempty"`
+	Outbox            string         `json:"outbox,omitempty"`
+	Following         string         `json:"following,omitempty"`
+	Followers         string         `json:"followers,omitempty"`
+	Endpoints         *ActorEndpoint `json:"endpoints,omitempty"`
+	Name              string         `json:"name,omitempty"`
+	PreferredUsername string         `json:"preferredUsername,omitempty"`
+	PublicKey         PublicKeyPem   `json:"publicKey,omitempty"`
+	Summary           string         `json:"summary,omitempty"`
+	AuthRequirement   []string       `json:"authrequirement,omitempty"`
+	Restricted        bool           `json:"restricted"`
+}
+
+type ActorEndpoint struct {
+	SharedInbox string `json:"sharedInbox,omitempty"`
 }
 
 type PublicKeyPem struct {
@@ -140,7 +146,7 @@ type ObjectBase struct {
 	To           []string          `json:"to,omitempty"`
 	Bto          []string          `json:"bto,omitempty"`
 	Cc           []string          `json:"cc,omitempty"`
-	Bcc          string            `json:"Bcc,omitempty"`
+	Bcc          string            `json:"bcc,omitempty"`
 	MediaType    string            `json:"mediatype,omitempty"`
 	Duration     string            `json:"duration,omitempty"`
 	Size         int64             `json:"size,omitempty"`
@@ -173,6 +179,7 @@ type NestedObjectBase struct {
 	InReplyTo    []ObjectBase    `json:"inReplyTo,omitempty"`
 	Location     string          `json:"location,omitempty"`
 	Preview      ObjectBase      `json:"preview,omitempty"`
+	Object       *NestedObjectBase `json:"object,omitempty"`
 	Published    time.Time       `json:"published,omitempty"`
 	Attachment   []ObjectBase    `json:"attachment,omitempty"`
 	Replies      *CollectionBase `json:"replies,omitempty"`
@@ -186,13 +193,14 @@ type NestedObjectBase struct {
 	To           []string        `json:"to,omitempty"`
 	Bto          []string        `json:"bto,omitempty"`
 	Cc           []string        `json:"cc,omitempty"`
-	Bcc          string          `json:"Bcc,omitempty"`
+	Bcc          string          `json:"bcc,omitempty"`
 	MediaType    string          `json:"mediatype,omitempty"`
 	Duration     string          `json:"duration,omitempty"`
 	Size         int64           `json:"size,omitempty"`
 }
 
 type CollectionBase struct {
+	Id           string       `json:"id,omitempty"`
 	Actor        Actor        `json:"actor,omitempty"`
 	Summary      string       `json:"summary,omitempty"`
 	Type         string       `json:"type,omitempty"`
@@ -200,6 +208,16 @@ type CollectionBase struct {
 	TotalImgs    int          `json:"totalImgs,omitempty"`
 	OrderedItems []ObjectBase `json:"orderedItems,omitempty"`
 	Items        []ObjectBase `json:"items,omitempty"`
+}
+
+// Entries returns the union of the two collection serializations. Standard
+// implementations (Mitra, Mastodon) publish OrderedCollections, legacy
+// FChannel pages use Items.
+func (coll CollectionBase) Entries() []ObjectBase {
+	all := make([]ObjectBase, 0, len(coll.Items)+len(coll.OrderedItems))
+	all = append(all, coll.Items...)
+	all = append(all, coll.OrderedItems...)
+	return all
 }
 
 type Collection struct {

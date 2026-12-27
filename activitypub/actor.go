@@ -169,7 +169,7 @@ func (actor Actor) GetAllArchive(offset int) (Collection, error) {
 	var nColl Collection
 	var result []ObjectBase
 
-	query := `select x.id, x.updated from (select id, updated from activitystream where actor=$1 and id in (select id from replies where inreplyto='') and type='Note' union select id, updated from activitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type='Note' union select id, updated from cacheactivitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type='Note') as x order by x.updated desc offset $2`
+	query := `select x.id, x.updated from (select id, updated from activitystream where actor=$1 and id in (select id from replies where inreplyto='') and type='Note' union select id, updated from activitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type='Note' union select id, updated from cacheactivitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type='Note' union select id, updated from cacheactivitystream where actor=$1 and id in (select id from replies where inreplyto='') and type='Note') as x order by x.updated desc offset $2`
 	rows, err := config.DB.Query(query, actor.Id, offset)
 
 	if err != nil {
@@ -214,7 +214,7 @@ func (actor Actor) GetCatalogCollection() (Collection, error) {
 	var err error
 	var rows *sql.Rows
 
-	query := `select x.id, x.name, x.content, x.type, x.published, x.updated, x.attributedto, x.attachment, x.preview, x.actor, x.tripcode, x.sensitive from (select id, name, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor=$1 and id in (select id from replies where inreplyto='') and type='Note' and id not in (select activity_id from sticky where actor_id=$1) union select id, name, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type='Note' and id not in (select activity_id from sticky where actor_id=$1) union select id, name, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from cacheactivitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type='Note' and id not in (select activity_id from sticky where actor_id=$1)) as x order by x.updated desc limit 165`
+	query := `select x.id, x.name, x.content, x.type, x.published, x.updated, x.attributedto, x.attachment, x.preview, x.actor, x.tripcode, x.sensitive from (select id, name, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor=$1 and id in (select id from replies where inreplyto='') and type='Note' and id not in (select activity_id from sticky where actor_id=$1) union select id, name, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type='Note' and id not in (select activity_id from sticky where actor_id=$1) union select id, name, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from cacheactivitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type='Note' and id not in (select activity_id from sticky where actor_id=$1) union select id, name, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from cacheactivitystream where actor=$1 and id in (select id from replies where inreplyto='') and type='Note' and id not in (select activity_id from sticky where actor_id=$1)) as x order by x.updated desc limit 165`
 
 	if rows, err = config.DB.Query(query, actor.Id); err != nil {
 		return nColl, util.MakeError(err, "GetCatalogCollection")
@@ -285,7 +285,7 @@ func (actor Actor) GetCollectionPage(page int) (Collection, error) {
 	var err error
 	var rows *sql.Rows
 
-	query := `select count (x.id) over(), x.id, x.name, x.alias, x.content, x.type, x.published, x.updated, x.attributedto, x.attachment, x.preview, x.actor, x.tripcode, x.sensitive from (select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor=$1 and id in (select id from replies where inreplyto='') and type='Note' and id not in (select activity_id from sticky where actor_id=$1) union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type='Note' and id not in (select activity_id from sticky where actor_id=$1) union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from cacheactivitystream where id not in (select activity_id from sticky where actor_id=$1) and actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type='Note') as x order by x.updated desc limit $2 offset $3`
+	query := `select count (x.id) over(), x.id, x.name, x.alias, x.content, x.type, x.published, x.updated, x.attributedto, x.attachment, x.preview, x.actor, x.tripcode, x.sensitive from (select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor=$1 and id in (select id from replies where inreplyto='') and type='Note' and id not in (select activity_id from sticky where actor_id=$1) union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type='Note' and id not in (select activity_id from sticky where actor_id=$1) union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from cacheactivitystream where id not in (select activity_id from sticky where actor_id=$1) and actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type='Note' union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from cacheactivitystream where id not in (select activity_id from sticky where actor_id=$1) and actor=$1 and id in (select id from replies where inreplyto='') and type='Note') as x order by x.updated desc limit $2 offset $3`
 
 	limit := 15
 
@@ -418,7 +418,7 @@ func (actor Actor) GetCollectionType(nType string) (Collection, error) {
 	var nColl Collection
 	var result []ObjectBase
 
-	query := `select x.id, x.name, x.alias, x.content, x.type, x.published, x.updated, x.attributedto, x.attachment, x.preview, x.actor, x.tripcode, x.sensitive from (select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor=$1 and id in (select id from replies where inreplyto='') and type=$2 union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type=$2 union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from cacheactivitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type=$2) as x order by x.updated desc`
+	query := `select x.id, x.name, x.alias, x.content, x.type, x.published, x.updated, x.attributedto, x.attachment, x.preview, x.actor, x.tripcode, x.sensitive from (select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor=$1 and id in (select id from replies where inreplyto='') and type=$2 union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type=$2 union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from cacheactivitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type=$2 union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from cacheactivitystream where actor=$1 and id in (select id from replies where inreplyto='') and type=$2) as x order by x.updated desc`
 	rows, err := config.DB.Query(query, actor.Id, nType)
 	if err != nil {
 		return nColl, util.MakeError(err, "GetCollectionType")
@@ -472,7 +472,7 @@ func (actor Actor) GetCollectionTypeLimit(nType string, limit int) (Collection, 
 	var nColl Collection
 	var result []ObjectBase
 
-	query := `select x.id, x.name, x.alias, x.content, x.type, x.published, x.updated, x.attributedto, x.attachment, x.preview, x.actor, x.tripcode, x.sensitive from (select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor=$1 and id in (select id from replies where inreplyto='') and type=$2 union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type=$2 union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from cacheactivitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type=$2) as x order by x.updated desc limit $3`
+	query := `select x.id, x.name, x.alias, x.content, x.type, x.published, x.updated, x.attributedto, x.attachment, x.preview, x.actor, x.tripcode, x.sensitive from (select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor=$1 and id in (select id from replies where inreplyto='') and type=$2 union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from activitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type=$2 union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from cacheactivitystream where actor in (select following from following where id=$1) and id in (select id from replies where inreplyto='') and type=$2 union select id, name, alias, content, type, published, updated, attributedto, attachment, preview, actor, tripcode, sensitive from cacheactivitystream where actor=$1 and id in (select id from replies where inreplyto='') and type=$2) as x order by x.updated desc limit $3`
 	rows, err := config.DB.Query(query, actor.Id, nType, limit)
 
 	if err != nil {
@@ -618,7 +618,8 @@ func (actor Actor) GetFollowersResp(ctx *fiber.Ctx) error {
 	var err error
 
 	following.AtContext.Context = "https://www.w3.org/ns/activitystreams"
-	following.Type = "Collection"
+	following.Type = "OrderedCollection"
+	following.Id = actor.Followers
 	following.TotalItems, err = actor.GetFollowersTotal()
 
 	if err != nil {
@@ -638,12 +639,40 @@ func (actor Actor) GetFollowersResp(ctx *fiber.Ctx) error {
 	return util.MakeError(err, "")
 }
 
+// GetMembersResp serves the FEP-1b12 members collection of a group actor.
+func (actor Actor) GetMembersResp(ctx *fiber.Ctx) error {
+	var members Collection
+	var err error
+
+	members.AtContext.Context = "https://www.w3.org/ns/activitystreams"
+	members.Type = "OrderedCollection"
+	members.Id = actor.Id + "/members"
+	members.TotalItems, err = actor.GetFollowersTotal()
+
+	if err != nil {
+		return util.MakeError(err, "GetMembersResp")
+	}
+
+	members.Items, err = actor.GetFollower()
+
+	if err != nil {
+		return util.MakeError(err, "GetMembersResp")
+	}
+
+	enc, _ := json.MarshalIndent(members, "", "\t")
+	ctx.Response().Header.Set("Content-Type", config.ActivityStreams)
+	_, err = ctx.Write(enc)
+
+	return util.MakeError(err, "GetMembersResp")
+}
+
 func (actor Actor) GetFollowingResp(ctx *fiber.Ctx) error {
 	var following Collection
 	var err error
 
 	following.AtContext.Context = "https://www.w3.org/ns/activitystreams"
-	following.Type = "Collection"
+	following.Type = "OrderedCollection"
+	following.Id = actor.Following
 	following.TotalItems, err = actor.GetFollowingTotal()
 
 	if err != nil {
@@ -675,6 +704,12 @@ func (actor Actor) GetImgTotal() (int, error) {
 }
 
 func (actor Actor) GetInfoResp(ctx *fiber.Ctx) error {
+	actor.Context = "https://www.w3.org/ns/activitystreams"
+
+	if actor.Endpoints == nil {
+		actor.Endpoints = &ActorEndpoint{SharedInbox: config.Domain + "/inbox"}
+	}
+
 	enc, _ := json.MarshalIndent(actor, "", "\t")
 	ctx.Response().Header.Set("Content-Type", "application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\"")
 
@@ -706,6 +741,8 @@ func (actor Actor) GetOutbox(ctx *fiber.Ctx) error {
 	collection.OrderedItems = c.OrderedItems
 	collection.AtContext.Context = "https://www.w3.org/ns/activitystreams"
 	collection.Actor = actor
+	collection.Type = "OrderedCollection"
+	collection.Id = actor.Outbox
 
 	collection.TotalItems, err = actor.GetPostTotal()
 
@@ -925,6 +962,7 @@ func (actor Actor) SendToFollowers(activity Activity) error {
 	}
 
 	var cc []string
+	var standard []string
 
 	for _, e := range followers {
 		var isTo = false
@@ -936,16 +974,35 @@ func (actor Actor) SendToFollowers(activity Activity) error {
 		}
 
 		if !isTo {
-			cc = append(cc, e.Id)
+			if UseStandardFormat(e.Id) {
+				standard = append(standard, e.Id)
+			} else {
+				cc = append(cc, e.Id)
+			}
 		}
 	}
 
-	activity.To = make([]string, 0)
-	activity.Cc = cc
+	if len(cc) > 0 {
+		relayed := activity
+		relayed.To = make([]string, 0)
+		relayed.Cc = cc
 
-	err = activity.MakeRequestInbox()
+		if err := relayed.MakeRequestInbox(); err != nil {
+			return util.MakeError(err, "SendToFollowers")
+		}
+	}
 
-	return util.MakeError(err, "SendToFollowers")
+	// FEP-1b12: standard servers receive the group rebroadcast as an
+	// Announce of the original post instead of a re-delivered Create.
+	if len(standard) > 0 && activity.Object.Id != "" {
+		announce := StandardAnnounce(actor, activity.Object.Id, standard)
+
+		if err := announce.MakeRequestInbox(); err != nil {
+			return util.MakeError(err, "SendToFollowers")
+		}
+	}
+
+	return nil
 }
 
 func (actor Actor) UnArchiveLast() error {
@@ -1040,16 +1097,37 @@ func (actor Actor) VerifyHeaderSignature(ctx *fiber.Ctx) bool {
 	}
 
 	if s.KeyId != actor.PublicKey.Id {
-		return false
+		if actor.Id == "" || !strings.HasPrefix(s.KeyId, actor.Id+"#") {
+			if config.ApDebug {
+				config.Log.Printf("APDEBUG verify fail: keyId %q vs actor %q/%q", s.KeyId, actor.Id, actor.PublicKey.Id)
+			}
+			return false
+		}
 	}
 
 	t, _ := time.Parse(time.RFC1123, date)
 
 	if time.Now().UTC().Sub(t).Seconds() > 75 {
+		if config.ApDebug {
+			config.Log.Printf("APDEBUG verify fail: date skew for %q", date)
+		}
 		return false
 	}
 
+	if digest != "" {
+		expected := "SHA-256=" + DigestBody(ctx.Body())
+		if !strings.EqualFold(strings.TrimSpace(digest), expected) {
+			if config.ApDebug {
+				config.Log.Printf("APDEBUG verify fail: digest %q != %q", digest, expected)
+			}
+			return false
+		}
+	}
+
 	if actor.Verify(s.Signature, sig) != nil {
+		if config.ApDebug {
+			config.Log.Printf("APDEBUG verify fail: signature invalid for actor %q sigstring %q", actor.Id, sig)
+		}
 		return false
 	}
 
@@ -1071,6 +1149,12 @@ func (actor Actor) WriteCache() error {
 	}
 
 	for _, e := range collection.OrderedItems {
+		// Empty boards serialize a placeholder entry; caching it would insert
+		// an all-null row.
+		if e.Id == "" {
+			continue
+		}
+
 		if _, err := e.WriteCache(); err != nil {
 			return util.MakeError(err, "WriteCache")
 		}
@@ -1085,6 +1169,7 @@ func (actor Actor) MakeFollowActivity(follow string) (Activity, error) {
 
 	followActivity.AtContext.Context = "https://www.w3.org/ns/activitystreams"
 	followActivity.Type = "Follow"
+	followActivity.Id = RandomActivityID(actor.Id)
 
 	var obj ObjectBase
 	var nactor Actor
@@ -1196,14 +1281,36 @@ func (actor Actor) GetJanitors() ([]util.Verify, error) {
 func (actor Actor) ProcessInboxCreate(activity Activity) error {
 	if local, _ := actor.IsLocal(); local {
 		if local, _ := activity.Actor.IsLocal(); !local {
-			reqActivity := Activity{Id: activity.Object.Id}
-			col, err := reqActivity.GetCollection()
-			if err != nil {
-				return util.MakeError(err, "ActorInbox")
+			// Standard implementations address the audience with
+			// #Public and collection IRIs; only real local actors can
+			// process a Create.
+			if IsNonActorAddress(actor.Id) {
+				return nil
 			}
 
-			if len(col.OrderedItems) < 1 {
-				return util.MakeError(errors.New("Object does not exist"), "ActorInbox")
+			// An embedded object that carries its own payload proves
+			// existence; standard servers serve a bare Note at the
+			// object IRI, so the legacy thread-collection re-fetch
+			// would wrongly reject it.
+			embedded := activity.Object.Id != "" &&
+				(activity.Object.Content != "" || len(activity.Object.ContentHTML) > 0 ||
+					activity.Object.Name != "" || len(activity.Object.Attachment) > 0)
+
+			if !embedded {
+				reqActivity := Activity{Id: activity.Object.Id}
+				col, err := reqActivity.GetCollection()
+				if err != nil {
+					return util.MakeError(err, "ActorInbox")
+				}
+
+				if len(col.OrderedItems) < 1 {
+					return util.MakeError(errors.New("Object does not exist"), "ActorInbox")
+				}
+			}
+
+			if config.ApDebug {
+				config.Log.Printf("APDEBUG create: actor=%s obj=%s poster=%q embedded=%v",
+					actor.Id, activity.Object.Id, activity.Object.AttributedTo, embedded)
 			}
 
 			if len(activity.Object.InReplyTo) > 0 {
@@ -1212,7 +1319,20 @@ func (actor Actor) ProcessInboxCreate(activity Activity) error {
 				}
 			}
 
-			if wantToCache, err := activity.Object.WantToCache(actor); !wantToCache {
+			// Standard servers (Mitra, Mastodon) keep the social graph
+			// private, so the poster's followers collection is always
+			// empty and the legacy "board follows the poster" gate can
+			// never pass. A Create delivered to this inbox and addressed
+			// to the board is itself the intent to publish here.
+			if UseStandardFormat(activity.Actor.Id) {
+				if config.ApDebug {
+					config.Log.Printf("APDEBUG create: standard peer %s, caching without follower check", activity.Actor.Id)
+				}
+			} else if wantToCache, err := activity.Object.WantToCache(actor); !wantToCache {
+				if config.ApDebug {
+					config.Log.Printf("APDEBUG create: not caching %s for %s: %v", activity.Object.Id, actor.Id, err)
+				}
+
 				return util.MakeError(err, "ActorInbox")
 			}
 
@@ -1220,8 +1340,46 @@ func (actor Actor) ProcessInboxCreate(activity Activity) error {
 				return nil
 			}
 
+			// Standard notes have no "actor" property; attribute the
+			// cache row to the receiving board so it appears in its
+			// feed (legacy objects keep their poster actor).
+			if activity.Object.Actor == "" {
+				activity.Object.Actor = actor.Id
+			}
+
+			// Mastodon and Mitra deliver HTML; the board stores and renders plain
+			// text with its own markup, so storing the markup verbatim printed
+			// "<p>...</p>" and h-card spans to the reader.
+			activity.Object.Content = StandardContentToText(activity.Object.Content)
+
+			// A standard peer answers the exact note it saw, which is often a
+			// mid-thread reply. Stored against that non-root parent the answer
+			// falls out of GetReplies(OP) and renders nowhere, so a reader sees
+			// only a >> backlink and no post. Re-anchor it to the thread root and
+			// keep the real parent as a >> reference, the way the board already
+			// stores a local reply-to-reply (the form always threads to the OP).
+			if len(activity.Object.InReplyTo) > 0 && activity.Object.InReplyTo[0].Id != "" {
+				parent := activity.Object.InReplyTo[0].Id
+
+				if root := (ObjectBase{Id: parent}).GetThreadRoot(); root != "" && root != parent {
+					activity.Object.Content = ">>" + parent + "\n" + activity.Object.Content
+					activity.Object.InReplyTo[0].Id = root
+				}
+			}
+
 			if _, err := activity.Object.WriteCache(); err != nil {
 				return util.MakeError(err, "ActorInbox")
+			}
+
+			if config.ApDebug {
+				parent := ""
+
+				if len(activity.Object.InReplyTo) > 0 {
+					parent = activity.Object.InReplyTo[0].Id
+				}
+
+				config.Log.Printf("APDEBUG create: cached %s inreplyto=%q actor=%s",
+					activity.Object.Id, parent, actor.Id)
 			}
 
 			if err := actor.ArchivePosts(); err != nil {

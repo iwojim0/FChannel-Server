@@ -280,3 +280,63 @@ ALTER TABLE activitystream ALTER COLUMN content TYPE varchar(4500);
 ALTER TABLE cacheactivitystream ALTER COLUMN content TYPE varchar(4500);
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+-- ActivityPub standard support: store the Follow activity id that created a
+-- follower relation so Accept responses can reference it.
+ALTER TABLE follower ADD COLUMN IF NOT EXISTS activityid varchar(200) default '';
+
+-- Per-instance peer software detection ("fchan"/"standard") used to select
+-- the wire format for deliveries.
+CREATE TABLE IF NOT EXISTS peer(
+instance varchar(200) PRIMARY KEY,
+software varchar(50) default '',
+checked timestamp default NOW()
+);
+
+-- ActivityPub identifiers.
+--
+-- Standard implementations publish object, activity and media IRIs that are
+-- far longer than the identifiers FChannel minted itself (Mitra:
+-- http://<56-char-onion>/objects/<uuid> is already 114 bytes, its media URLs
+-- reach 144). Postgres rejects such values for the original varchar(100)
+-- columns, and because the cache write path ignored the error, every note of
+-- a long-IRI peer was silently dropped while the inbox answered 200.
+--
+-- Widen the identifier columns to the de facto AP limit (Mitra uses
+-- varchar(2000) for object/actor/activity ids and rejects longer ids).
+-- Increasing a varchar limit does not rewrite the table and is a no-op once
+-- applied, so this is safe to run on every startup. "id" precedes "object"
+-- because the self-referencing fk_object follows the primary key.
+ALTER TABLE replies ALTER COLUMN id TYPE varchar(2000);
+ALTER TABLE replies ALTER COLUMN inreplyto TYPE varchar(2000);
+ALTER TABLE follower ALTER COLUMN id TYPE varchar(2000);
+ALTER TABLE follower ALTER COLUMN follower TYPE varchar(2000);
+ALTER TABLE follower ALTER COLUMN activityid TYPE varchar(2000);
+ALTER TABLE following ALTER COLUMN id TYPE varchar(2000);
+ALTER TABLE following ALTER COLUMN following TYPE varchar(2000);
+ALTER TABLE removed ALTER COLUMN id TYPE varchar(2000);
+ALTER TABLE sticky ALTER COLUMN actor_id TYPE varchar(2000);
+ALTER TABLE sticky ALTER COLUMN activity_id TYPE varchar(2000);
+ALTER TABLE locked ALTER COLUMN actor_id TYPE varchar(2000);
+ALTER TABLE locked ALTER COLUMN activity_id TYPE varchar(2000);
+ALTER TABLE reported ALTER COLUMN id TYPE varchar(2000);
+ALTER TABLE reported ALTER COLUMN board TYPE varchar(2000);
+ALTER TABLE wallet ALTER COLUMN id TYPE varchar(2000);
+ALTER TABLE publicKeyPem ALTER COLUMN id TYPE varchar(2000);
+ALTER TABLE publicKeyPem ALTER COLUMN owner TYPE varchar(2000);
+
+-- AS2 property dumps: only these columns ever hold an IRI, the rest of the
+-- vocabulary columns are never written by the current code.
+ALTER TABLE activitystream ALTER COLUMN id TYPE varchar(2000);
+ALTER TABLE activitystream ALTER COLUMN actor TYPE varchar(2000);
+ALTER TABLE activitystream ALTER COLUMN attributedto TYPE varchar(2000);
+ALTER TABLE activitystream ALTER COLUMN attachment TYPE varchar(2000);
+ALTER TABLE activitystream ALTER COLUMN preview TYPE varchar(2000);
+ALTER TABLE activitystream ALTER COLUMN href TYPE varchar(2000);
+ALTER TABLE activitystream ALTER COLUMN object TYPE varchar(2000);
+ALTER TABLE cacheactivitystream ALTER COLUMN id TYPE varchar(2000);
+ALTER TABLE cacheactivitystream ALTER COLUMN actor TYPE varchar(2000);
+ALTER TABLE cacheactivitystream ALTER COLUMN attributedto TYPE varchar(2000);
+ALTER TABLE cacheactivitystream ALTER COLUMN attachment TYPE varchar(2000);
+ALTER TABLE cacheactivitystream ALTER COLUMN preview TYPE varchar(2000);
+ALTER TABLE cacheactivitystream ALTER COLUMN href TYPE varchar(2000);
+ALTER TABLE cacheactivitystream ALTER COLUMN object TYPE varchar(2000);
