@@ -89,8 +89,8 @@ func normalizeObjectJSON(data []byte) ([]byte, error) {
 		}
 	}
 
-	// "to"/"cc"/"bto": single string -> array of strings
-	for _, key := range []string{"to", "cc", "bto"} {
+	// "to"/"cc"/"bcc"/"bto": single string -> array of strings
+	for _, key := range []string{"to", "cc", "bcc", "bto"} {
 		if raw, ok := fields[key]; ok {
 			var s string
 			if err := json.Unmarshal(raw, &s); err == nil {

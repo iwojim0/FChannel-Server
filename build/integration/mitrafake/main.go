@@ -1018,8 +1018,10 @@ func fetchObjectIRI(id string) (string, string, error) {
 	body, _ := io.ReadAll(resp.Body)
 
 	var doc struct {
-		Id   string `json:"id"`
-		Type string `json:"type"`
+		Id           string          `json:"id"`
+		Type         string          `json:"type"`
+		OrderedItems json.RawMessage `json:"orderedItems"`
+		Items        json.RawMessage `json:"items"`
 	}
 
 	if err := json.Unmarshal(body, &doc); err != nil {
@@ -1028,6 +1030,10 @@ func fetchObjectIRI(id string) (string, string, error) {
 
 	if doc.Id == "" {
 		return "", "", fmt.Errorf("served document has no top-level id: %s", truncate(body))
+	}
+
+	if doc.OrderedItems != nil || doc.Items != nil {
+		return "", "", fmt.Errorf("served Note carries orderedItems/items — apx would classify it as a Collection and not render it as a post: %s", truncate(body))
 	}
 
 	return doc.Id, doc.Type, nil

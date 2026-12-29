@@ -101,13 +101,14 @@ func GetActorPost(ctx *fiber.Ctx, path string) error {
 		post := collection.OrderedItems[0]
 
 		// Standard AP clients (Mitra/Mastodon) verify that the document
-		// served at an object IRI has that IRI as its top-level "id";
-		// the legacy wrapper carries none and their fetch verification
-		// fails ("invalid URL"). Serve the post itself in standard form
-		// and keep the collection fields for legacy FChannel re-fetchers.
+		// served at an object IRI has that IRI as its top-level "id" and
+		// classify a document by its type and properties: an "orderedItems"
+		// (or "actor") on a Note makes apx treat it as a Collection and stop
+		// rendering it as a post. Serve a clean AS2 Note — id, type,
+		// attributedTo, audience, to/cc and the nested replies collection —
+		// so the thread stays discoverable through replies without the
+		// legacy collection wrapper.
 		note := activitypub.StandardNoteDocument(post)
-		note["actor"] = collection.Actor
-		note["orderedItems"] = collection.OrderedItems
 
 		enc, err := json.MarshalIndent(note, "", "\t")
 		if err != nil {

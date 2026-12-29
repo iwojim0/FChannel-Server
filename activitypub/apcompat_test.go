@@ -97,6 +97,57 @@ func TestStringObjectNormalizesToId(t *testing.T) {
 	}
 }
 
+func TestLitepubObjectParsesArrayAudience(t *testing.T) {
+	// Pleroma (litepub) sends the addressing fields, including "bcc", as arrays
+	// even when empty. Bcc is []string like To/Cc/Bto, and normalization promotes
+	// a scalar bcc to an array, so an empty "bcc":[] parses instead of the
+	// inbox 500 "cannot unmarshal array into Go struct field ...bcc of type string".
+	note := `{
+  "@context": ["https://www.w3.org/ns/activitystreams", "http://pleroma.example/schemas/litepub-0.1.jsonld", {"@language": "und"}],
+  "type": "Note",
+  "id": "http://pleroma.example/objects/01a2b95a-4a30-7960-bf52-c7efb8bf351d",
+  "attributedTo": "http://pleroma.example/users/iwojima",
+  "inReplyTo": "http://fchan.example/fedi/DJNNXPRF",
+  "content": "<p>hello from pleroma</p>",
+  "to": ["https://www.w3.org/ns/activitystreams#Public", "http://fchan.example/fedi"],
+  "cc": [],
+  "bcc": [],
+  "bto": []
+}`
+
+	obj, err := GetObjectFromJson([]byte(note))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if obj.Bcc == nil {
+		t.Fatalf("bcc [] should parse to an empty slice, got nil")
+	}
+
+	if len(obj.Bcc) != 0 {
+		t.Fatalf("empty bcc array not preserved: %+v", obj.Bcc)
+	}
+
+	if len(obj.To) != 2 {
+		t.Fatalf("to array lost: %+v", obj.To)
+	}
+}
+
+func TestLitepubScalarBccNormalizesToArray(t *testing.T) {
+	// A scalar "bcc" (some implementations) is promoted to a one-element array
+	// by normalization, matching how scalar to/cc/bto are handled.
+	note := `{"@context":"https://www.w3.org/ns/activitystreams","type":"Note","id":"http://x/objects/1","content":"hi","bcc":"http://x/users/hidden"}`
+
+	obj, err := GetObjectFromJson([]byte(note))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(obj.Bcc) != 1 || obj.Bcc[0] != "http://x/users/hidden" {
+		t.Fatalf("scalar bcc did not normalize into an array: %+v", obj.Bcc)
+	}
+}
+
 func TestAcceptFollowTargetsFollower(t *testing.T) {
 	follow := Activity{}
 	follow.Type = "Follow"
