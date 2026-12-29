@@ -23,6 +23,11 @@ func standardContext() []interface{} {
 			"object":       "@id",
 			"to":           "@id",
 			"url":          "@id",
+			"members":      "@id",
+			"origin":       "@id",
+			"target":       "@id",
+			"HasMember":    "http://joinmastodon.org/ns#HasMember",
+			"toot":         "http://joinmastodon.org/ns#",
 		},
 	}
 }
@@ -115,6 +120,13 @@ func StandardActorDocument(actor Actor) map[string]interface{} {
 	if actor.Followers != "" {
 		doc["followers"] = actor.Followers
 	}
+
+	if actor.Id != "" {
+		doc["members"] = actor.Id + "/members"
+		doc["url"] = actor.Id
+	}
+
+	doc["manuallyApprovesFollowers"] = false
 
 	if actor.Name != "" {
 		doc["name"] = actor.Name
@@ -212,6 +224,10 @@ func standardDocument(activity Activity) map[string]interface{} {
 
 	if len(activity.Cc) > 0 {
 		doc["cc"] = activity.Cc
+	}
+
+	if len(activity.Target) > 0 {
+		doc["target"] = activity.Target
 	}
 
 	if activity.Name != "" {
@@ -533,6 +549,10 @@ func StandardAnnounce(actor Actor, noteID string, recipients []string) Activity 
 
 	announce.To = to
 
+	if actor.Followers != "" {
+		announce.Target = []string{actor.Followers}
+	}
+
 	return announce
 }
 
@@ -549,6 +569,10 @@ func StandardOutboxActivity(actor Actor, noteID string) map[string]interface{} {
 
 	if len(activity.To) > 0 {
 		doc["to"] = activity.To
+	}
+
+	if len(activity.Target) > 0 {
+		doc["target"] = activity.Target
 	}
 
 	if actor.Id != "" {
@@ -578,4 +602,56 @@ func StandardOutboxCollection(actor Actor, noteIDs []string, total int) map[stri
 	}
 
 	return doc
+}
+
+func StandardMembersCollection(actor Actor, memberIDs []string, total int) map[string]interface{} {
+	collectionID := actor.Id + "/members"
+	items := make([]interface{}, 0, len(memberIDs))
+
+	for _, id := range memberIDs {
+		if id == "" {
+			continue
+		}
+
+		item := map[string]interface{}{
+			"@context": standardContext(),
+			"type":     "HasMember",
+			"actor":    id,
+		}
+
+		if origin := originFromIRI(id); origin != "" {
+			item["origin"] = origin
+		}
+
+		if actor.Id != "" {
+			item["target"] = actor.Id
+		}
+
+		items = append(items, item)
+	}
+
+	doc := map[string]interface{}{
+		"@context":     standardContext(),
+		"id":           collectionID,
+		"type":         "OrderedCollection",
+		"totalItems":   total,
+		"orderedItems": items,
+	}
+
+	return doc
+}
+
+func originFromIRI(id string) string {
+	i := strings.Index(id, "://")
+	if i < 0 {
+		return ""
+	}
+
+	rest := id[i+len("://"):]
+
+	if slash := strings.Index(rest, "/"); slash >= 0 {
+		return id[:i+len("://")+slash+1]
+	}
+
+	return id + "/"
 }

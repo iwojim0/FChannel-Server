@@ -735,25 +735,30 @@ func (actor Actor) GetFollowersResp(ctx *fiber.Ctx) error {
 
 // GetMembersResp serves the FEP-1b12 members collection of a group actor.
 func (actor Actor) GetMembersResp(ctx *fiber.Ctx) error {
-	var members Collection
-	var err error
-
-	members.AtContext.Context = "https://www.w3.org/ns/activitystreams"
-	members.Type = "OrderedCollection"
-	members.Id = actor.Id + "/members"
-	members.TotalItems, err = actor.GetFollowersTotal()
-
+	ids, err := actor.GetFollower()
 	if err != nil {
 		return util.MakeError(err, "GetMembersResp")
 	}
 
-	members.Items, err = actor.GetFollower()
+	memberIDs := make([]string, 0, len(ids))
+	for _, member := range ids {
+		if member.Id != "" {
+			memberIDs = append(memberIDs, member.Id)
+		}
+	}
 
+	total, err := actor.GetFollowersTotal()
+	if err != nil {
+		total = len(memberIDs)
+	}
+
+	doc := StandardMembersCollection(actor, memberIDs, total)
+
+	enc, err := json.MarshalIndent(doc, "", "\t")
 	if err != nil {
 		return util.MakeError(err, "GetMembersResp")
 	}
 
-	enc, _ := json.MarshalIndent(members, "", "\t")
 	ctx.Response().Header.Set("Content-Type", config.ActivityStreams)
 	_, err = ctx.Write(enc)
 

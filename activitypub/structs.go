@@ -108,6 +108,7 @@ type Activity struct {
 	To        []string   `json:"to,omitempty"`
 	Bto       []string   `json:"bto,omitempty"`
 	Cc        []string   `json:"cc,omitempty"`
+	Target    []string   `json:"target,omitempty"`
 	Published time.Time  `json:"published,omitempty"`
 	Object    ObjectBase `json:"object,omitempty"`
 }

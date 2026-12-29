@@ -1108,6 +1108,83 @@ func TestStandardOutboxUsesAnnounceActivities(t *testing.T) {
 	if item["object"] != "http://localhost/fedi/post/1" {
 		t.Fatalf("announce object IRI lost: %+v", item)
 	}
+
+	if !valueListIncludes(item["target"], actor.Followers) {
+		t.Fatalf("announce must target the group followers collection: %+v", item)
+	}
+}
+
+func TestStandardAnnounceHasGroupTarget(t *testing.T) {
+	board := Actor{
+		Id:        "http://localhost:8081/actor/5",
+		Followers: "http://localhost:8081/actor/5/followers",
+	}
+
+	announce := StandardAnnounce(board, "http://localhost:8081/actor/9/post/57", []string{"https://mitra.example/actors/carol"})
+
+	out, err := marshalActivityFor(announce, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatal(err)
+	}
+
+	target, ok := m["target"].([]interface{})
+	if !ok || len(target) != 1 || target[0] != board.Followers {
+		t.Fatalf("standard Announce must target the group followers collection: %v", m)
+	}
+}
+
+func TestStandardActorDocumentAdvertisesMembers(t *testing.T) {
+	actor := Actor{
+		Id:        "http://localhost/fedi",
+		Followers: "http://localhost/fedi/followers",
+	}
+
+	doc := StandardActorDocument(actor)
+
+	if doc["members"] != actor.Id+"/members" {
+		t.Fatalf("group actor must advertise members collection: %+v", doc)
+	}
+
+	if doc["manuallyApprovesFollowers"] != false {
+		t.Fatalf("group actor must declare open follows: %+v", doc)
+	}
+
+	if !contextIncludesTerm(doc["@context"], "HasMember") {
+		t.Fatalf("actor context must define HasMember: %+v", doc["@context"])
+	}
+}
+
+func TestStandardMembersCollectionUsesHasMember(t *testing.T) {
+	actor := Actor{Id: "http://localhost/fedi"}
+
+	doc := StandardMembersCollection(actor, []string{"https://mitra.example/actors/alice"}, 1)
+
+	if doc["type"] != "OrderedCollection" || doc["id"] != actor.Id+"/members" {
+		t.Fatalf("members collection malformed: %+v", doc)
+	}
+
+	items, ok := doc["orderedItems"].([]interface{})
+	if !ok || len(items) != 1 {
+		t.Fatalf("members collection must contain HasMember items: %+v", doc["orderedItems"])
+	}
+
+	item, ok := items[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("members item is not an object: %+v", items[0])
+	}
+
+	if item["type"] != "HasMember" {
+		t.Fatalf("members item must be HasMember, got %+v", item)
+	}
+
+	if item["actor"] != "https://mitra.example/actors/alice" || item["target"] != actor.Id || item["origin"] != "https://mitra.example/" {
+		t.Fatalf("HasMember fields malformed: %+v", item)
+	}
 }
 
 func contextIncludesSecurity(raw interface{}) bool {
@@ -1119,6 +1196,42 @@ func contextIncludesSecurity(raw interface{}) bool {
 	for _, value := range values {
 		if s, ok := value.(string); ok && s == "https://w3id.org/security/v1" {
 			return true
+		}
+	}
+
+	return false
+}
+
+func valueListIncludes(raw interface{}, want string) bool {
+	switch values := raw.(type) {
+	case []string:
+		for _, value := range values {
+			if value == want {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, value := range values {
+			if value == want {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func contextIncludesTerm(raw interface{}, term string) bool {
+	values, ok := raw.([]interface{})
+	if !ok {
+		return false
+	}
+
+	for _, value := range values {
+		if m, ok := value.(map[string]interface{}); ok {
+			if _, has := m[term]; has {
+				return true
+			}
 		}
 	}
 
