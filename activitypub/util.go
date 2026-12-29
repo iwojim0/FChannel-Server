@@ -316,6 +316,10 @@ func GetActorByNameFromDB(name string) (Actor, error) {
 		}
 	}
 
+	if nActor.Type == "" {
+		nActor.Type = "Group"
+	}
+
 	return nActor, nil
 }
 
@@ -381,6 +385,10 @@ func GetActorFromDB(id string) (Actor, error) {
 		if err := CreatePublicKeyFromPrivate(&nActor, publicKeyPem); err != nil {
 			return nActor, util.MakeError(err, "GetActorFromDB")
 		}
+	}
+
+	if nActor.Type == "" {
+		nActor.Type = "Group"
 	}
 
 	return nActor, nil

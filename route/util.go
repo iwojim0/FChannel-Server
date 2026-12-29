@@ -84,7 +84,7 @@ func GetActorPost(ctx *fiber.Ctx, path string) error {
 	obj := activitypub.ObjectBase{Id: config.Domain + "" + path}
 
 	if nType, _ := obj.GetType(); nType == "Tombstone" {
-		enc, _ := json.MarshalIndent(obj.GetTombstoneDocument(), "", "\t")
+		enc, _ := json.MarshalIndent(activitypub.StandardTombstoneDocument(obj.GetTombstoneDocument()), "", "\t")
 		ctx.Response().SetStatusCode(410)
 		ctx.Response().Header.Set("Content-Type", "application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\"")
 		_, err := ctx.Write(enc)

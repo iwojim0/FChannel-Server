@@ -4,10 +4,28 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/FChannel0/FChannel-Server/config"
 	"github.com/FChannel0/FChannel-Server/util"
 )
 
 const publicAddress = "https://www.w3.org/ns/activitystreams#Public"
+
+func standardContext() []interface{} {
+	return []interface{}{
+		"https://www.w3.org/ns/activitystreams",
+		"https://w3id.org/security/v1",
+		map[string]interface{}{
+			"actor":        "@id",
+			"attributedTo": "@id",
+			"audience":     "@id",
+			"cc":           "@id",
+			"href":         "@id",
+			"object":       "@id",
+			"to":           "@id",
+			"url":          "@id",
+		},
+	}
+}
 
 // IsNonActorAddress reports whether an addressing value can not own a
 // followers collection: the public address, an inlined actor document, or
@@ -36,11 +54,95 @@ func IsNonActorAddress(id string) bool {
 // legacy id-less thread-collection wrapper fails their fetch verification
 // as "invalid URL". Locked posts stay unlisted (no public address).
 func StandardNoteDocument(obj ObjectBase) map[string]interface{} {
-	if locked, _ := obj.IsLocked(); !locked && !util.IsInStringArray(obj.To, publicAddress) {
+	if config.DB != nil {
+		if locked, _ := obj.IsLocked(); !locked && !util.IsInStringArray(obj.To, publicAddress) {
+			obj.To = append([]string{publicAddress}, obj.To...)
+		}
+	} else if !util.IsInStringArray(obj.To, publicAddress) {
 		obj.To = append([]string{publicAddress}, obj.To...)
 	}
 
-	return standardObject(obj)
+	m := standardObject(obj)
+	m["@context"] = standardContext()
+
+	return m
+}
+
+func StandardTombstoneDocument(obj ObjectBase) map[string]interface{} {
+	doc := map[string]interface{}{
+		"@context": standardContext(),
+		"type":     "Tombstone",
+	}
+
+	if obj.Id != "" {
+		doc["id"] = obj.Id
+	}
+
+	if obj.Deleted != "" {
+		doc["deleted"] = obj.Deleted
+	}
+
+	return doc
+}
+
+func StandardActorDocument(actor Actor) map[string]interface{} {
+	actorType := actor.Type
+	if actorType == "" {
+		actorType = "Group"
+	}
+
+	doc := map[string]interface{}{
+		"@context": standardContext(),
+		"type":     actorType,
+	}
+
+	if actor.Id != "" {
+		doc["id"] = actor.Id
+	}
+
+	if actor.Inbox != "" {
+		doc["inbox"] = actor.Inbox
+	}
+
+	if actor.Outbox != "" {
+		doc["outbox"] = actor.Outbox
+	}
+
+	if actor.Following != "" {
+		doc["following"] = actor.Following
+	}
+
+	if actor.Followers != "" {
+		doc["followers"] = actor.Followers
+	}
+
+	if actor.Name != "" {
+		doc["name"] = actor.Name
+	}
+
+	if actor.PreferredUsername != "" {
+		doc["preferredUsername"] = actor.PreferredUsername
+	}
+
+	if actor.Summary != "" {
+		doc["summary"] = actor.Summary
+	}
+
+	if actor.PublicKey.Id != "" {
+		doc["publicKey"] = map[string]interface{}{
+			"id":           actor.PublicKey.Id,
+			"owner":        actor.PublicKey.Owner,
+			"publicKeyPem": actor.PublicKey.PublicKeyPem,
+		}
+	}
+
+	if actor.Endpoints != nil && actor.Endpoints.SharedInbox != "" {
+		doc["endpoints"] = map[string]interface{}{
+			"sharedInbox": actor.Endpoints.SharedInbox,
+		}
+	}
+
+	return doc
 }
 
 // LooksStandardActivity reports whether a raw incoming activity document
@@ -88,7 +190,7 @@ func marshalActivityFor(activity Activity, standard bool) ([]byte, error) {
 
 func standardDocument(activity Activity) map[string]interface{} {
 	doc := map[string]interface{}{
-		"@context": "https://www.w3.org/ns/activitystreams",
+		"@context": standardContext(),
 		"type":     activity.Type,
 	}
 

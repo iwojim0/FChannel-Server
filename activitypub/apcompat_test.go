@@ -1020,3 +1020,70 @@ func TestGetActivityFromJsonRejectsInvalidInput(t *testing.T) {
 		}
 	}
 }
+
+func TestStandardNoteDocumentHasTopLevelContext(t *testing.T) {
+	note := ObjectBase{}
+	note.Type = "Note"
+	note.Id = "http://localhost/fedi/Y5OQZG8Z"
+	note.Actor = "http://localhost/fedi"
+	note.AttributedTo = "gus"
+	note.Content = "test"
+
+	doc := StandardNoteDocument(note)
+
+	if !contextIncludesSecurity(doc["@context"]) {
+		t.Fatalf("object document must carry the security/v1 context: %+v", doc["@context"])
+	}
+
+	if doc["id"] != note.Id || doc["type"] != "Note" {
+		t.Fatalf("object id/type lost: %+v", doc)
+	}
+
+	if doc["attributedTo"] != "http://localhost/fedi" {
+		t.Fatalf("anonymous authorship leaked: %+v", doc)
+	}
+}
+
+func TestStandardActorDocumentHasContextAndGroupType(t *testing.T) {
+	actor := Actor{
+		Id:                "http://localhost/fedi",
+		Type:              "",
+		Inbox:             "http://localhost/fedi/inbox",
+		Outbox:            "http://localhost/fedi/outbox",
+		Followers:         "http://localhost/fedi/followers",
+		PreferredUsername: "fedi",
+	}
+	actor.PublicKey.Id = actor.Id + "#main-key"
+	actor.PublicKey.Owner = actor.Id
+	actor.PublicKey.PublicKeyPem = "-----BEGIN-----"
+
+	doc := StandardActorDocument(actor)
+
+	if !contextIncludesSecurity(doc["@context"]) {
+		t.Fatalf("actor document must carry the security/v1 context: %+v", doc["@context"])
+	}
+
+	if doc["type"] != "Group" {
+		t.Fatalf("board actor type must default to Group: %+v", doc)
+	}
+
+	pub, ok := doc["publicKey"].(map[string]interface{})
+	if !ok || pub["id"] != actor.PublicKey.Id {
+		t.Fatalf("publicKey missing or malformed: %+v", doc["publicKey"])
+	}
+}
+
+func contextIncludesSecurity(raw interface{}) bool {
+	values, ok := raw.([]interface{})
+	if !ok || len(values) < 2 {
+		return false
+	}
+
+	for _, value := range values {
+		if s, ok := value.(string); ok && s == "https://w3id.org/security/v1" {
+			return true
+		}
+	}
+
+	return false
+}

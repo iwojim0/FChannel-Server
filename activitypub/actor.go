@@ -798,16 +798,17 @@ func (actor Actor) GetImgTotal() (int, error) {
 }
 
 func (actor Actor) GetInfoResp(ctx *fiber.Ctx) error {
-	actor.Context = "https://www.w3.org/ns/activitystreams"
-
 	if actor.Endpoints == nil {
 		actor.Endpoints = &ActorEndpoint{SharedInbox: config.Domain + "/inbox"}
 	}
 
-	enc, _ := json.MarshalIndent(actor, "", "\t")
-	ctx.Response().Header.Set("Content-Type", "application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\"")
+	enc, err := json.MarshalIndent(StandardActorDocument(actor), "", "\t")
+	if err != nil {
+		return util.MakeError(err, "GetInfoResp")
+	}
 
-	_, err := ctx.Write(enc)
+	ctx.Response().Header.Set("Content-Type", "application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\"")
+	_, err = ctx.Write(enc)
 
 	return util.MakeError(err, "GetInfoResp")
 }
