@@ -527,6 +527,62 @@ func TemplateFunctions(engine *html.Engine) {
 		return true
 	})
 
+	engine.AddFunc("mentionCount", func(actor activitypub.Actor) int {
+		count, _ := actor.GetMentionsTotal()
+
+		return count
+	})
+
+	engine.AddFunc("mentionExcerpt", func(post activitypub.ObjectBase) template.HTML {
+		text := post.Content
+
+		if len(post.InReplyTo) > 0 && post.InReplyTo[0].Id != "" {
+			backlink := ">>" + post.InReplyTo[0].Id
+
+			if strings.HasPrefix(text, backlink) {
+				text = strings.TrimPrefix(text, backlink)
+			} else if strings.HasPrefix(text, ">>") {
+				if idx := strings.Index(text, "\n"); idx >= 0 {
+					text = text[idx+1:]
+				}
+			}
+
+			text = strings.TrimLeft(text, " \t\r\n")
+		}
+
+		if text == "" {
+			text = "Foreign reply"
+		}
+
+		returnString := text
+
+		if post.Name != "" {
+			returnString = post.Name + "| " + text
+		}
+
+		re := regexp.MustCompile(`(^(.|\r\n|\n){160})`)
+
+		match := re.FindStringSubmatch(returnString)
+
+		if len(match) > 0 {
+			returnString = match[0] + "..."
+		}
+
+		returnString = strings.ReplaceAll(returnString, "<", "&lt;")
+		returnString = strings.ReplaceAll(returnString, ">", "&gt;")
+
+		re = regexp.MustCompile(`(^.+\|)`)
+
+		match = re.FindStringSubmatch(returnString)
+
+		if len(match) > 0 {
+			returnString = strings.Replace(returnString, match[0], "<b>"+match[0]+"</b>", 1)
+			returnString = strings.Replace(returnString, "|", ":", 1)
+		}
+
+		return template.HTML(returnString)
+	})
+
 	engine.AddFunc("parseIDandFlag", func(input string) template.HTML {
 		var html string
 		re := regexp.MustCompile(`id:\S{8}`)

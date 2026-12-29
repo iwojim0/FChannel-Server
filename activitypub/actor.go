@@ -366,7 +366,7 @@ func (actor Actor) GetMentionsCollection(page int) (Collection, error) {
 	var err error
 	var rows *sql.Rows
 
-	query := `select count (x.id) over(), x.id, x.name, x.alias, x.content, x.type, x.published, x.updated, x.attributedto, x.attachment, x.preview, x.actor, x.tripcode, x.sensitive from (select c.id, c.name, c.alias, c.content, c.type, c.published, c.updated, c.attributedto, c.attachment, c.preview, c.actor, c.tripcode, c.sensitive from cacheactivitystream c join replies r on r.id=c.id where c.actor=$1 and c.type='Note' and r.inreplyto <> '' and not exists (select 1 from replies p where p.id = r.inreplyto) union select c.id, c.name, c.alias, c.content, c.type, c.published, c.updated, c.attributedto, c.attachment, c.preview, c.actor, c.tripcode, c.sensitive from activitystream c join replies r on r.id=c.id where c.actor=$1 and c.type='Note' and r.inreplyto <> '' and not exists (select 1 from replies p where p.id = r.inreplyto)) as x order by x.updated desc limit $2 offset $3`
+	query := `select count (x.id) over(), x.id, x.name, x.alias, x.content, x.type, x.published, x.updated, x.attributedto, x.parent, x.attachment, x.preview, x.actor, x.tripcode, x.sensitive from (select c.id, c.name, c.alias, c.content, c.type, c.published, c.updated, c.attributedto, r.inreplyto as parent, c.attachment, c.preview, c.actor, c.tripcode, c.sensitive from cacheactivitystream c join replies r on r.id=c.id where c.actor=$1 and c.type='Note' and r.inreplyto <> '' and not exists (select 1 from replies p where p.id = r.inreplyto) union select c.id, c.name, c.alias, c.content, c.type, c.published, c.updated, c.attributedto, r.inreplyto as parent, c.attachment, c.preview, c.actor, c.tripcode, c.sensitive from activitystream c join replies r on r.id=c.id where c.actor=$1 and c.type='Note' and r.inreplyto <> '' and not exists (select 1 from replies p where p.id = r.inreplyto)) as x order by x.updated desc limit $2 offset $3`
 
 	limit := 15
 	offset := page * limit
@@ -388,12 +388,15 @@ func (actor Actor) GetMentionsCollection(page int) (Collection, error) {
 		var prev NestedObjectBase
 		post.Preview = &prev
 
-		err = rows.Scan(&count, &post.Id, &post.Name, &post.Alias, &post.Content, &post.Type, &post.Published, &post.Updated, &post.AttributedTo, &post.Attachment[0].Id, &post.Preview.Id, &board.Id, &post.TripCode, &post.Sensitive)
+		var parent string
+
+		err = rows.Scan(&count, &post.Id, &post.Name, &post.Alias, &post.Content, &post.Type, &post.Published, &post.Updated, &post.AttributedTo, &parent, &post.Attachment[0].Id, &post.Preview.Id, &board.Id, &post.TripCode, &post.Sensitive)
 
 		if err != nil {
 			return nColl, util.MakeError(err, "GetMentionsCollection")
 		}
 
+		post.InReplyTo = append(post.InReplyTo, ObjectBase{Id: parent})
 		post.Locked, _ = post.IsLocked()
 		post.Actor = board.Id
 
@@ -431,6 +434,19 @@ func (actor Actor) GetMentionsCollection(page int) (Collection, error) {
 	nColl.OrderedItems = result
 
 	return nColl, nil
+}
+
+// GetMentionsTotal counts the remote interactions kept out of the board feed.
+func (actor Actor) GetMentionsTotal() (int, error) {
+	var count int
+
+	query := `select count(*) from (select c.id from cacheactivitystream c join replies r on r.id=c.id where c.actor=$1 and c.type='Note' and r.inreplyto <> '' and not exists (select 1 from replies p where p.id = r.inreplyto) union select c.id from activitystream c join replies r on r.id=c.id where c.actor=$1 and c.type='Note' and r.inreplyto <> '' and not exists (select 1 from replies p where p.id = r.inreplyto)) as x`
+
+	if err := config.DB.QueryRow(query, actor.Id).Scan(&count); err != nil {
+		return count, util.MakeError(err, "GetMentionsTotal")
+	}
+
+	return count, nil
 }
 
 func (actor Actor) GetCollection() (Collection, error) {

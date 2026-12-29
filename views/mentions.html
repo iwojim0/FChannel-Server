@@ -1,0 +1,63 @@
+{{ $board := .page.Board }}
+
+<div style="max-width: 800px; margin: 0 auto;">
+  <h1 style="text-align: center;">/{{ $board.Name }}/ - mentions</h1>
+  <p style="text-align: center;">{{ $board.PrefName }} {{ $board.Summary }}</p>
+</div>
+
+<hr>
+
+<ul id="navlinks">
+  <li>[<a href="/{{ $board.Name }}">Feed</a>]</li>
+  <li>[<a href="/{{ $board.Name }}/catalog">Catalog</a>]</li>
+  {{ if showArchive $board.Actor }}
+  <li>[<a href="/{{ $board.Name }}/archive">Archive</a>]</li>
+  {{ end }}
+  <li>[<strong>Mentions ({{ mentionCount $board.Actor }})</strong>]</li>
+  <li>[<a href=".">Refresh</a>]</li>
+  <li>[<a href="#bottom" id="top">Bottom</a>]</li>
+</ul>
+
+<hr>
+
+{{ if .page.Posts }}
+<table align="center" style="table-layout:fixed; width:90%;">
+  <tr>
+    <th style="width: 110px">No.</th>
+    <th style="width: 180px">From</th>
+    <th>Message</th>
+    <th style="width: 60px;"></th>
+  </tr>
+  {{ range $i, $e := .page.Posts }}
+  {{ if mod $i 2 }}
+  <tr class="box-alt">
+  {{ else }}
+  <tr class="box">
+  {{ end }}
+    <td><a class="postid" id="{{ .Id }}-link" title="{{ .Id }}" href="/{{ $board.Name }}/{{ shortURL $board.Actor.Outbox .Id }}">{{ shortURL $board.Actor.Outbox .Id }}</a></td>
+    <td><span class="name" style="display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="{{ .AttributedTo }}">{{ if .AttributedTo }}{{ .AttributedTo }}{{ else }}Anonymous{{ end }}</span></td>
+    <td style="overflow: hidden; word-wrap: break-word; text-overflow: ellipsis; padding-left: 5px;">{{ mentionExcerpt $e }}</td>
+    <td style="text-align: center;">[<a href="/{{ $board.Name }}/{{ shortURL $board.Actor.Outbox .Id }}">View</a>]</td>
+  </tr>
+  {{ end }}
+</table>
+{{ else }}
+<p style="text-align: center;">No mentions.</p>
+{{ end }}
+
+<hr>
+
+<ul id="navlinks">
+  <li>[<a href="/{{ $board.Name }}">Feed</a>]</li>
+  <li>[<a href="/{{ $board.Name }}/catalog">Catalog</a>]</li>
+  {{ if showArchive $board.Actor }}
+  <li>[<a href="/{{ $board.Name }}/archive">Archive</a>]</li>
+  {{ end }}
+  <li>[<strong>Mentions ({{ mentionCount $board.Actor }})</strong>]</li>
+  <li>[<a href="#top" id="bottom">Top</a>]</li>
+</ul>
+
+<hr>
+
+{{ template "partials/footer" .page }}
+{{ template "partials/general_scripts" .page }}

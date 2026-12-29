@@ -554,6 +554,43 @@ func main() {
 			log.Fatalf("FAIL: mention %s missing from AP mentions collection", mentionID)
 		}
 
+		checkHTML := func(url string, wants ...string) string {
+			request, err := http.NewRequest("GET", url, nil)
+			if err != nil {
+				log.Fatal(err)
+			}
+
+			request.Header.Set("Accept", "text/html")
+
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				log.Fatal(err)
+			}
+
+			defer response.Body.Close()
+
+			page, _ := ioutil.ReadAll(response.Body)
+
+			if response.StatusCode != 200 {
+				log.Fatalf("FAIL: %s: %s", url, response.Status)
+			}
+
+			for _, want := range wants {
+				if !strings.Contains(string(page), want) {
+					log.Fatalf("FAIL: %s does not contain %q", url, want)
+				}
+			}
+
+			return string(page)
+		}
+
+		checkHTML(actor.Id, "/"+actor.Name+"/mentions", "Mentions (1)")
+
+		mentionPage := checkHTML(actor.Id+"/mentions", "Mentions (1)", mentionID)
+		if strings.Contains(mentionPage, "Start a New Thread") {
+			log.Fatalf("FAIL: mentions page shows normal board posting controls")
+		}
+
 		log.Println("MENTION_OK", mentionID, "parent", parent)
 
 	case "announce":

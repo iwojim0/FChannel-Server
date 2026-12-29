@@ -868,8 +868,8 @@ func ActorMentions(ctx *fiber.Ctx) error {
 	data.Board.Domain = config.Domain
 	data.Board.Restricted = actor.Restricted
 	data.CurrentPage = page
-	data.ReturnTo = "feed"
-	data.PostType = "new"
+	data.ReturnTo = "mentions"
+	data.PostType = "mentions"
 
 	data.Board.Post.Actor = actor.Id
 
@@ -880,7 +880,7 @@ func ActorMentions(ctx *fiber.Ctx) error {
 	data.Board.Captcha = config.Domain + "/" + capt
 	data.Board.CaptchaCode = post.GetCaptchaCode(data.Board.Captcha)
 
-	data.Title = "/mentions - " + actor.PreferredUsername
+	data.Title = "/" + actor.Name + "/ - mentions"
 
 	data.Key = config.Key
 
@@ -897,7 +897,7 @@ func ActorMentions(ctx *fiber.Ctx) error {
 	data.Themes = &config.Themes
 	data.ThemeCookie = route.GetThemeCookie(ctx)
 
-	return ctx.Render("nposts", fiber.Map{
+	return ctx.Render("mentions", fiber.Map{
 		"page": data,
 	}, "layouts/main")
 }
