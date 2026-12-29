@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io/ioutil"
@@ -20,7 +21,7 @@ import (
 )
 
 func main() {
-	cmd := flag.String("cmd", "follow", "follow|post|quote|form|announce")
+	cmd := flag.String("cmd", "follow", "follow|post|quote|form|announce|mention")
 	me := flag.String("me", "", "local board name")
 	target := flag.String("target", "", "remote actor id (follow)")
 	to := flag.String("to", "", "comma separated recipients (announce)")
@@ -429,6 +430,127 @@ func main() {
 		}
 
 		log.Println("NESTEDREPLY_OK", nested.Id, "re-parented", r1.Id, "->", op.Id)
+
+	case "mention":
+		// A standard peer answers a note the board has never stored. The board
+		// must keep that interaction as a mention: real parent, real author, no
+		// false promotion into the board's own thread feed.
+		ts := fmt.Sprint(time.Now().Unix())
+		foreign := "http://mention.peer.test/users/alice"
+		parent := "http://mention.peer.test/posts/ghost-" + ts
+		mentionID := actor.Id + "/mention-" + ts
+
+		if _, err := config.DB.Exec(`insert into peer(instance, software, checked) values('mention.peer.test', 'standard', NOW())
+			on conflict (instance) do update set software='standard', checked=NOW()`); err != nil {
+			log.Fatalf("FAIL: seed standard peer: %v", err)
+		}
+
+		mention := activitypub.ObjectBase{
+			Type:         "Note",
+			Id:           mentionID,
+			AttributedTo: foreign,
+			Content:      "off board mention test",
+			InReplyTo:    []activitypub.ObjectBase{{Id: parent}},
+			Published:    time.Now().UTC(),
+		}
+		mention.Updated = mention.Published
+
+		activity := activitypub.Activity{
+			Type:   "Create",
+			Id:     mentionID + "/activity",
+			Actor:  &activitypub.Actor{Id: foreign},
+			Object: mention,
+		}
+
+		if err := actor.ProcessInboxCreate(activity); err != nil {
+			log.Fatalf("FAIL: ProcessInboxCreate: %v", err)
+		}
+
+		var storedParent string
+		if err := config.DB.QueryRow(`select inreplyto from replies where id=$1`, mentionID).Scan(&storedParent); err != nil {
+			log.Fatalf("FAIL: reply row for %s: %v", mentionID, err)
+		}
+
+		if storedParent != parent {
+			log.Fatalf("FAIL: mention re-parented to %q, want foreign parent %q", storedParent, parent)
+		}
+
+		if root := (activitypub.ObjectBase{Id: parent}).GetThreadRoot(); root != "" {
+			log.Fatalf("FAIL: foreign parent %q unexpectedly resolved to local thread root %q", parent, root)
+		}
+
+		var content, attributedTo string
+		if err := config.DB.QueryRow(`select content, attributedto from cacheactivitystream where id=$1`, mentionID).Scan(&content, &attributedTo); err != nil {
+			log.Fatalf("FAIL: cache row for %s: %v", mentionID, err)
+		}
+
+		if !strings.HasPrefix(content, ">>"+parent) {
+			log.Fatalf("FAIL: mention lost its foreign backlink, content=%q", content)
+		}
+
+		if attributedTo != foreign {
+			log.Fatalf("FAIL: mention attributedTo=%q, want %q", attributedTo, foreign)
+		}
+
+		feed, err := actor.GetCollectionPage(0)
+		if err != nil {
+			log.Fatalf("FAIL: board feed: %v", err)
+		}
+
+		for _, item := range feed.OrderedItems {
+			if item.Id == mentionID {
+				log.Fatalf("FAIL: mention %s leaked into board feed", mentionID)
+			}
+		}
+
+		req, err := http.NewRequest("GET", actor.Id+"/mentions", nil)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		req.Header.Set("Accept", config.ActivityStreams)
+
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		defer resp.Body.Close()
+
+		body, _ := ioutil.ReadAll(resp.Body)
+
+		if resp.StatusCode != 200 {
+			log.Fatalf("FAIL: AP mentions %s: %s", actor.Id+"/mentions", resp.Status)
+		}
+
+		var collection activitypub.Collection
+		if err := json.Unmarshal(body, &collection); err != nil {
+			log.Fatalf("FAIL: decode mentions collection %s: %v", string(body), err)
+		}
+
+		if collection.Type != "OrderedCollection" {
+			log.Fatalf("FAIL: mentions collection type=%q, want OrderedCollection", collection.Type)
+		}
+
+		if collection.Id != actor.Id+"/mentions" {
+			log.Fatalf("FAIL: mentions collection id=%q, want %q", collection.Id, actor.Id+"/mentions")
+		}
+
+		found := false
+		for _, item := range collection.OrderedItems {
+			if item.Id == mentionID {
+				found = true
+				if item.AttributedTo != foreign {
+					log.Fatalf("FAIL: mention collection attributedTo=%q, want %q", item.AttributedTo, foreign)
+				}
+			}
+		}
+
+		if !found {
+			log.Fatalf("FAIL: mention %s missing from AP mentions collection", mentionID)
+		}
+
+		log.Println("MENTION_OK", mentionID, "parent", parent)
 
 	case "announce":
 		if *target == "" {

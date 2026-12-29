@@ -124,6 +124,7 @@ func main() {
 	app.Get("/:actor/followers", routes.ActorFollowers)
 	app.Get("/:actor/members", routes.ActorMembers)
 	app.Get("/:actor/archive", routes.ActorArchive)
+	app.Get("/:actor/mentions", routes.ActorMentions)
 	app.Get("/:actor/feed.:feedtype", routes.GetBoardFeed)
 	app.Get("/f", routes.ActorFlash)
 	app.Get("/:actor", routes.ActorPosts)

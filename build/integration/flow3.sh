@@ -11,14 +11,24 @@
 # Run inside the builder container:
 #   docker exec fchan-builder sh /src/build/integration/flow3.sh
 set -x
+set -e
 
-cd /tmp/fchan-a && ./build/integration/seed-bin -board replyb -captcha 2>&1 | tail -1
-cd /tmp/fchan-a && ./build/integration/driver-bin -cmd replyform -me replyb 2>&1
-cd /tmp/fchan-a && ./build/integration/driver-bin -cmd nestedreply -me board-a 2>&1
+cd /tmp/fchan-a && ./build/integration/seed-bin -board replyb -captcha
+cd /tmp/fchan-a && ./build/integration/driver-bin -cmd replyform -me replyb
+cd /tmp/fchan-a && ./build/integration/driver-bin -cmd nestedreply -me board-a
+cd /tmp/fchan-a && ./build/integration/driver-bin -cmd mention -me board-a
 
 echo "=== A: replies grouped under the federated root ==="
 psql -h localhost -p 5433 -U postgres -d fchan -c \
   "select inreplyto, count(*) from replies where inreplyto like '%objects/01a2b848%' group by inreplyto"
 
-echo "=== A: recent /post answers (no 'not a valid thread' / 'Incorrect captcha') ==="
-grep -hE 'is not a valid thread|Incorrect captcha|APDEBUG quote' /tmp/fchan-a.log | grep -v 'convert command is deprecated' | tail -8
+echo "=== A: off-board mention kept as mention ==="
+psql -h localhost -p 5433 -U postgres -d fchan -c \
+  "select id, actor, attributedto, inreplyto from cacheactivitystream join replies using(id) where id like '%/mention-%' order by id desc limit 1"
+
+echo "=== A: recent driver and board activity ==="
+grep -hE 'MENTION_OK|NESTEDREPLY_OK|REPLYFORM_OK|NAN_GUARD_OK|is not a valid thread|Incorrect captcha|APDEBUG quote|FAIL' /tmp/fchan-a.log | grep -v 'convert command is deprecated' | tail -20 || true
+
+if grep -q 'FAIL' /tmp/fchan-a.log; then
+  exit 1
+fi

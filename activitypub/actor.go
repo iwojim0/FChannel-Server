@@ -355,6 +355,84 @@ func (actor Actor) GetCollectionPage(page int) (Collection, error) {
 	return nColl, nil
 }
 
+// GetMentionsCollection returns notes addressed to this actor by answering a
+// parent that is not part of any local thread. They are remote interactions:
+// the original attributedTo is preserved, and they are kept out of the board
+// feed because they are not posts of this board.
+func (actor Actor) GetMentionsCollection(page int) (Collection, error) {
+	var nColl Collection
+	var result []ObjectBase
+
+	var err error
+	var rows *sql.Rows
+
+	query := `select count (x.id) over(), x.id, x.name, x.alias, x.content, x.type, x.published, x.updated, x.attributedto, x.attachment, x.preview, x.actor, x.tripcode, x.sensitive from (select c.id, c.name, c.alias, c.content, c.type, c.published, c.updated, c.attributedto, c.attachment, c.preview, c.actor, c.tripcode, c.sensitive from cacheactivitystream c join replies r on r.id=c.id where c.actor=$1 and c.type='Note' and r.inreplyto <> '' and not exists (select 1 from replies p where p.id = r.inreplyto) union select c.id, c.name, c.alias, c.content, c.type, c.published, c.updated, c.attributedto, c.attachment, c.preview, c.actor, c.tripcode, c.sensitive from activitystream c join replies r on r.id=c.id where c.actor=$1 and c.type='Note' and r.inreplyto <> '' and not exists (select 1 from replies p where p.id = r.inreplyto)) as x order by x.updated desc limit $2 offset $3`
+
+	limit := 15
+	offset := page * limit
+
+	if rows, err = config.DB.Query(query, actor.Id, limit, offset); err != nil {
+		return nColl, util.MakeError(err, "GetMentionsCollection")
+	}
+
+	var count int
+	defer rows.Close()
+
+	for rows.Next() {
+		var post ObjectBase
+		var board Actor
+
+		var attch ObjectBase
+		post.Attachment = append(post.Attachment, attch)
+
+		var prev NestedObjectBase
+		post.Preview = &prev
+
+		err = rows.Scan(&count, &post.Id, &post.Name, &post.Alias, &post.Content, &post.Type, &post.Published, &post.Updated, &post.AttributedTo, &post.Attachment[0].Id, &post.Preview.Id, &board.Id, &post.TripCode, &post.Sensitive)
+
+		if err != nil {
+			return nColl, util.MakeError(err, "GetMentionsCollection")
+		}
+
+		post.Locked, _ = post.IsLocked()
+		post.Actor = board.Id
+
+		post.Replies, post.Replies.TotalItems, post.Replies.TotalImgs, err = post.GetRepliesLimit(5)
+
+		if err != nil {
+			return nColl, util.MakeError(err, "GetMentionsCollection")
+		}
+
+		post.Attachment, err = post.Attachment[0].GetAttachment()
+
+		if err != nil {
+			return nColl, util.MakeError(err, "GetMentionsCollection")
+		}
+
+		post.Preview, err = post.Preview.GetPreview()
+
+		if err != nil {
+			return nColl, util.MakeError(err, "GetMentionsCollection")
+		}
+
+		result = append(result, post)
+	}
+
+	nColl.AtContext.Context = "https://www.w3.org/ns/activitystreams"
+	nColl.Type = "OrderedCollection"
+	nColl.Id = actor.Id + "/mentions"
+	nColl.TotalItems = count
+	nColl.TotalImgs, err = actor.GetImgTotal()
+
+	if err != nil {
+		return nColl, util.MakeError(err, "GetMentionsCollection")
+	}
+
+	nColl.OrderedItems = result
+
+	return nColl, nil
+}
+
 func (actor Actor) GetCollection() (Collection, error) {
 	var nColl Collection
 	var result []ObjectBase
@@ -1364,6 +1442,13 @@ func (actor Actor) ProcessInboxCreate(activity Activity) error {
 				if root := (ObjectBase{Id: parent}).GetThreadRoot(); root != "" && root != parent {
 					activity.Object.Content = ">>" + parent + "\n" + activity.Object.Content
 					activity.Object.InReplyTo[0].Id = root
+				} else if root == "" && !strings.Contains(activity.Object.Content, ">>"+parent) {
+					// An answer to a note the board never stored is an interaction
+					// with that remote thread, not a post authored on this board.
+					// Keep the real parent and surface the foreign quote explicitly;
+					// this is what makes it visible in the mentions view without
+					// falsely promoting it to a board thread.
+					activity.Object.Content = ">>" + parent + "\n" + activity.Object.Content
 				}
 			}
 
