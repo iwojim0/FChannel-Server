@@ -378,6 +378,56 @@ func TestCollectionKeepsActorObject(t *testing.T) {
 	}
 }
 
+func TestCollectionParsesNoteWithActorIRI(t *testing.T) {
+	doc := []byte(`{"@context":"https://www.w3.org/ns/activitystreams","type":"Note","id":"http://localhost/fedi/Y5OQZG8Z","actor":"http://localhost/fedi"}`)
+
+	var coll Collection
+	if err := json.Unmarshal(doc, &coll); err != nil {
+		t.Fatal(err)
+	}
+
+	if coll.Actor.Id != "http://localhost/fedi" {
+		t.Fatalf("top-level actor IRI lost: %+v", coll.Actor)
+	}
+}
+
+func TestCollectionParsesActorIRIArray(t *testing.T) {
+	doc := []byte(`{"@context":"https://www.w3.org/ns/activitystreams","type":"Note","id":"http://localhost/fedi/Y5OQZG8Z","actor":["http://localhost/fedi","http://example.test/board"]}`)
+
+	var coll Collection
+	if err := json.Unmarshal(doc, &coll); err != nil {
+		t.Fatal(err)
+	}
+
+	if coll.Actor.Id != "http://localhost/fedi" {
+		t.Fatalf("first actor IRI from array lost: %+v", coll.Actor)
+	}
+}
+
+func TestStandardObjectOmitsActor(t *testing.T) {
+	post := ObjectBase{
+		Type:         "Note",
+		Id:           "http://localhost/fedi/Y5OQZG8Z",
+		Actor:        "http://localhost/fedi",
+		AttributedTo: "http://example.test/users/alice",
+		Content:      "test",
+	}
+
+	doc := standardObject(post)
+
+	if _, ok := doc["actor"]; ok {
+		t.Fatalf("standard note document carries actor: %+v", doc)
+	}
+
+	if doc["attributedTo"] != "http://localhost/fedi" || doc["audience"] != "http://localhost/fedi" {
+		t.Fatalf("board audience lost: %+v", doc)
+	}
+
+	if doc["postername"] != "http://example.test/users/alice" {
+		t.Fatalf("poster name lost: %+v", doc)
+	}
+}
+
 func TestGetActorAndInstanceMitraIRIs(t *testing.T) {
 	cases := []struct {
 		path string

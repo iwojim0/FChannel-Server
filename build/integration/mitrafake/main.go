@@ -1020,6 +1020,7 @@ func fetchObjectIRI(id string) (string, string, error) {
 	var doc struct {
 		Id           string          `json:"id"`
 		Type         string          `json:"type"`
+		Actor        json.RawMessage `json:"actor"`
 		OrderedItems json.RawMessage `json:"orderedItems"`
 		Items        json.RawMessage `json:"items"`
 	}
@@ -1034,6 +1035,10 @@ func fetchObjectIRI(id string) (string, string, error) {
 
 	if doc.OrderedItems != nil || doc.Items != nil {
 		return "", "", fmt.Errorf("served Note carries orderedItems/items — apx would classify it as a Collection and not render it as a post: %s", truncate(body))
+	}
+
+	if doc.Actor != nil {
+		return "", "", fmt.Errorf("served Note carries actor — apx would classify it as an Activity and not render it as a post: %s", truncate(body))
 	}
 
 	return doc.Id, doc.Type, nil

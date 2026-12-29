@@ -357,6 +357,41 @@ func normalizeActorJSON(data []byte) ([]byte, error) {
 	return json.Marshal(fields)
 }
 
+func normalizeCollectionActorField(fields map[string]json.RawMessage) bool {
+	raw, ok := fields["actor"]
+	if !ok {
+		return false
+	}
+
+	var iri string
+	if err := json.Unmarshal(raw, &iri); err == nil {
+		if iri == "" {
+			delete(fields, "actor")
+		} else {
+			replacement, _ := json.Marshal(map[string]string{"id": iri})
+			fields["actor"] = replacement
+		}
+
+		return true
+	}
+
+	var arr []json.RawMessage
+	if err := json.Unmarshal(raw, &arr); err == nil {
+		for _, item := range arr {
+			if iri, isIRI := extractIRI(item); isIRI && iri != "" {
+				replacement, _ := json.Marshal(map[string]string{"id": iri})
+				fields["actor"] = replacement
+				return true
+			}
+		}
+
+		delete(fields, "actor")
+		return true
+	}
+
+	return false
+}
+
 // normalizeCollectionJSON additionally converts string entries of
 // items/orderedItems (IRI-only collection pages as served by Mastodon) into
 // objects with an id.
@@ -371,7 +406,7 @@ func normalizeCollectionJSON(data []byte) ([]byte, error) {
 		return data, nil
 	}
 
-	changed := false
+	changed := normalizeCollectionActorField(fields)
 
 	for _, key := range []string{"items", "orderedItems"} {
 		raw, ok := fields[key]

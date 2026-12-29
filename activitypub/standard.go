@@ -180,6 +180,12 @@ func standardObject(obj ObjectBase) map[string]interface{} {
 		}
 	}
 
+	// "actor" is an activity property in AS2, not a note property. A Note
+	// served at an object IRI must not carry it: FChannel readers parse that
+	// document with collection-shaped structs, and apx implementations are
+	// known to react badly to activity vocabulary on Note objects.
+	delete(m, "actor")
+
 	// Readers on Mastodon/Mitra render "content" as HTML: a plain-text board
 	// post without paragraphs arrives there as one collapsed line.
 	if content, ok := m["content"].(string); ok {
