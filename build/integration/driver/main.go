@@ -87,6 +87,10 @@ func main() {
 
 		note.WriteWithAttachment(activitypub.ObjectBase{})
 
+		if err := note.WriteReply(); err != nil {
+			log.Fatalf("FAIL: WriteReply: %v", err)
+		}
+
 		// Mirror the live post pipeline (route/util.go): CreateActivity ->
 		// AddFollowersTo -> MakeRequestInbox, so the test exercises the real
 		// delivery path a board post takes to its followers.
@@ -147,6 +151,10 @@ func main() {
 		note.Preview = &activitypub.NestedObjectBase{}
 
 		note.WriteWithAttachment(activitypub.ObjectBase{})
+
+		if err := note.WriteReply(); err != nil {
+			log.Fatalf("FAIL: WriteReply: %v", err)
+		}
 
 		act, err := note.CreateActivity("Create")
 		if err != nil {

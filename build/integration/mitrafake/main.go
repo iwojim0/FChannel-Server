@@ -211,6 +211,12 @@ func main() {
 
 	log.Printf("OBJECT_IRI_OK %s", ourCreate)
 
+	if err := checkOutboxActivities(target); err != nil {
+		log.Fatal("FAIL: ", err)
+	}
+
+	log.Println("OUTBOX_OK")
+
 	// Inbound thread reply, still while we are a follower: the board must
 	// store a Note whose id/media IRI is longer than its historic
 	// varchar(100) columns and must show it under the replied post.
@@ -1042,6 +1048,83 @@ func fetchObjectIRI(id string) (string, string, error) {
 	}
 
 	return doc.Id, doc.Type, nil
+}
+
+func checkOutboxActivities(actor string) error {
+	outbox := actor + "/outbox"
+
+	req, err := http.NewRequest("GET", outbox, nil)
+	if err != nil {
+		return err
+	}
+
+	req.Header.Set("Accept", "application/activity+json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("%s answered %d: %s", outbox, resp.StatusCode, truncate(body))
+	}
+
+	body, _ := io.ReadAll(resp.Body)
+
+	var doc map[string]interface{}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return fmt.Errorf("outbox is not JSON: %s", truncate(body))
+	}
+
+	if typ, ok := doc["type"].(string); !ok || (typ != "OrderedCollection" && typ != "Collection") {
+		return fmt.Errorf("outbox type=%v want OrderedCollection", doc["type"])
+	}
+
+	rawItems, ok := doc["orderedItems"]
+	if !ok {
+		rawItems, ok = doc["items"]
+	}
+
+	if !ok {
+		return fmt.Errorf("outbox has no items: %s", truncate(body))
+	}
+
+	items, ok := rawItems.([]interface{})
+	if !ok || len(items) == 0 {
+		return fmt.Errorf("outbox has no activities: %s", truncate(body))
+	}
+
+	for _, raw := range items {
+		item, ok := raw.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("outbox item is not an activity: %v", raw)
+		}
+
+		if typ := item["type"]; typ != "Announce" {
+			return fmt.Errorf("outbox item type=%v want Announce: %v", typ, item)
+		}
+
+		if _, ok := item["actor"].(string); !ok {
+			return fmt.Errorf("outbox announce has no actor IRI: %v", item)
+		}
+
+		switch obj := item["object"].(type) {
+		case string:
+			if obj == "" {
+				return fmt.Errorf("outbox announce has empty object IRI: %v", item)
+			}
+		case map[string]interface{}:
+			if id, ok := obj["id"].(string); !ok || id == "" {
+				return fmt.Errorf("outbox announce object lacks id: %v", item)
+			}
+		default:
+			return fmt.Errorf("outbox announce object is not an IRI: %v", item)
+		}
+	}
+
+	return nil
 }
 
 func signedPost(url string, doc map[string]interface{}) error {

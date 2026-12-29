@@ -954,20 +954,15 @@ func GetActorOutbox(ctx *fiber.Ctx) error {
 		return ctx.SendStatus(404)
 	}
 
-	collection, err := actor.GetCollection()
+	doc, err := actor.OutboxDocument()
 	if err != nil {
 		return ctx.SendStatus(404)
 	}
 
-	collection.AtContext.Context = "https://www.w3.org/ns/activitystreams"
-	collection.Actor = actor
-	collection.Type = "OrderedCollection"
-	collection.Id = actor.Outbox
-
-	collection.TotalItems, _ = actor.GetPostTotal()
-	collection.TotalImgs, _ = actor.GetImgTotal()
-
-	enc, _ := json.Marshal(collection)
+	enc, err := json.MarshalIndent(doc, "", "\t")
+	if err != nil {
+		return util.MakeError(err, "GetActorOutbox")
+	}
 
 	ctx.Response().Header.Add("Content-Type", config.ActivityStreams)
 	_, err = ctx.Write(enc)

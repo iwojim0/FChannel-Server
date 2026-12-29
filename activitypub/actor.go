@@ -824,34 +824,39 @@ func (actor Actor) GetPostTotal() (int, error) {
 	return count, nil
 }
 
-func (actor Actor) GetOutbox(ctx *fiber.Ctx) error {
-	var collection Collection
-
+func (actor Actor) OutboxDocument() (map[string]interface{}, error) {
 	c, err := actor.GetCollection()
+	if err != nil {
+		return nil, util.MakeError(err, "OutboxDocument")
+	}
 
+	ids := make([]string, 0, len(c.OrderedItems))
+
+	for _, post := range c.OrderedItems {
+		if post.Id != "" {
+			ids = append(ids, post.Id)
+		}
+	}
+
+	total, err := actor.GetPostTotal()
+	if err != nil {
+		total = len(ids)
+	}
+
+	return StandardOutboxCollection(actor, ids, total), nil
+}
+
+func (actor Actor) GetOutbox(ctx *fiber.Ctx) error {
+	doc, err := actor.OutboxDocument()
 	if err != nil {
 		return util.MakeError(err, "GetOutbox")
 	}
 
-	collection.OrderedItems = c.OrderedItems
-	collection.AtContext.Context = "https://www.w3.org/ns/activitystreams"
-	collection.Actor = actor
-	collection.Type = "OrderedCollection"
-	collection.Id = actor.Outbox
-
-	collection.TotalItems, err = actor.GetPostTotal()
-
+	enc, err := json.MarshalIndent(doc, "", "\t")
 	if err != nil {
 		return util.MakeError(err, "GetOutbox")
 	}
 
-	collection.TotalImgs, err = actor.GetImgTotal()
-
-	if err != nil {
-		return util.MakeError(err, "GetOutbox")
-	}
-
-	enc, _ := json.Marshal(collection)
 	ctx.Response().Header.Set("Content-Type", config.ActivityStreams)
 	_, err = ctx.Write(enc)
 

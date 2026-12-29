@@ -1073,6 +1073,43 @@ func TestStandardActorDocumentHasContextAndGroupType(t *testing.T) {
 	}
 }
 
+func TestStandardOutboxUsesAnnounceActivities(t *testing.T) {
+	actor := Actor{
+		Id:        "http://localhost/fedi",
+		Type:      "Group",
+		Outbox:    "http://localhost/fedi/outbox",
+		Followers: "http://localhost/fedi/followers",
+	}
+
+	doc := StandardOutboxCollection(actor, []string{"http://localhost/fedi/post/1"}, 1)
+
+	if doc["type"] != "OrderedCollection" || doc["id"] != actor.Outbox {
+		t.Fatalf("outbox collection malformed: %+v", doc)
+	}
+
+	if !contextIncludesSecurity(doc["@context"]) {
+		t.Fatalf("outbox must carry the security/v1 context: %+v", doc["@context"])
+	}
+
+	items, ok := doc["orderedItems"].([]interface{})
+	if !ok || len(items) != 1 {
+		t.Fatalf("outbox must contain one activity: %+v", doc["orderedItems"])
+	}
+
+	item, ok := items[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("outbox item is not an object: %+v", items[0])
+	}
+
+	if item["type"] != "Announce" {
+		t.Fatalf("outbox must expose Announce activities, got %+v", item)
+	}
+
+	if item["object"] != "http://localhost/fedi/post/1" {
+		t.Fatalf("announce object IRI lost: %+v", item)
+	}
+}
+
 func contextIncludesSecurity(raw interface{}) bool {
 	values, ok := raw.([]interface{})
 	if !ok || len(values) < 2 {

@@ -506,7 +506,9 @@ func isIRI(s string) bool {
 }
 
 // StandardAnnounce builds a FEP-1b12 group rebroadcast (Announce) for the
-// given note addressed to the recipients.
+// given note. For delivery the recipients are expanded explicitly, while the
+// activity also names the group followers collection and #Public so standard
+// group clients recognize it as a community rebroadcast.
 func StandardAnnounce(actor Actor, noteID string, recipients []string) Activity {
 	var announce Activity
 
@@ -522,7 +524,58 @@ func StandardAnnounce(actor Actor, noteID string, recipients []string) Activity 
 	note.Id = noteID
 	announce.Object = note
 
-	announce.To = recipients
+	to := []string{}
+	if actor.Followers != "" {
+		to = append(to, actor.Followers)
+	}
+	to = append(to, publicAddress)
+	to = append(to, recipients...)
+
+	announce.To = to
 
 	return announce
+}
+
+func StandardOutboxActivity(actor Actor, noteID string) map[string]interface{} {
+	activity := StandardAnnounce(actor, noteID, nil)
+
+	doc := map[string]interface{}{
+		"@context": standardContext(),
+		"id":       activity.Id,
+		"type":     "Announce",
+		"actor":    actor.Id,
+		"object":   noteID,
+	}
+
+	if len(activity.To) > 0 {
+		doc["to"] = activity.To
+	}
+
+	if actor.Id != "" {
+		doc["audience"] = actor.Id
+	}
+
+	return doc
+}
+
+func StandardOutboxCollection(actor Actor, noteIDs []string, total int) map[string]interface{} {
+	items := make([]interface{}, 0, len(noteIDs))
+
+	for _, id := range noteIDs {
+		if id == "" {
+			continue
+		}
+
+		items = append(items, StandardOutboxActivity(actor, id))
+	}
+
+	doc := map[string]interface{}{
+		"@context":     standardContext(),
+		"id":           actor.Outbox,
+		"type":         "OrderedCollection",
+		"totalItems":   total,
+		"orderedItems": items,
+	}
+
+	return doc
 }

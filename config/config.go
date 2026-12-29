@@ -42,7 +42,7 @@ var MaxPostDelete = GetConfigValue("maxpostdelete", "1800")
 // object IRI, Accept with embedded Follow, attributedTo as actor IRI,
 // FEP-1b12 Announce rebroadcast) for peers detected as non-FChannel
 // software. Legacy federation with FChannel peers is unaffected.
-var ApStandard = strings.EqualFold(GetConfigValue("apstandardformat", ""), "true")
+var ApStandard = !strings.EqualFold(GetConfigValue("apstandardformat", ""), "false")
 
 // ApDebug logs detailed ActivityPub inbox/verification diagnostics.
 var ApDebug = strings.EqualFold(GetConfigValue("apdebug", ""), "true")
