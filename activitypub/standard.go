@@ -75,6 +75,8 @@ func LooksStandardActivity(body []byte) bool {
 // standard representation follows AS2/ActivityPub expectations (object IRI
 // for Follow, embedded Follow for Accept/Reject, actor/attributedTo as IRIs).
 func marshalActivityFor(activity Activity, standard bool) ([]byte, error) {
+	activity = sanitizeActivityForPublicAP(activity)
+
 	if !standard {
 		return json.MarshalIndent(activity, "", "\t")
 	}
@@ -108,10 +110,6 @@ func standardDocument(activity Activity) map[string]interface{} {
 
 	if len(activity.Cc) > 0 {
 		doc["cc"] = activity.Cc
-	}
-
-	if len(activity.Bto) > 0 {
-		doc["bto"] = activity.Bto
 	}
 
 	if activity.Name != "" {
@@ -156,11 +154,13 @@ func standardDocument(activity Activity) map[string]interface{} {
 	return doc
 }
 
-// standardObject serializes an object for standard-format delivery, replacing
-// the free-text attributedTo with the owning actor IRI and keeping the
-// anonymous poster display name in an extension property. The group (board)
-// is published as the audience per FEP-1b12.
+// standardObject serializes an object for standard-format delivery. Anonymous
+// board poster names are normalized to the board actor; real remote actors stay
+// in attributedTo. Private fields (bcc/bto/alias/tripcode) are never emitted.
+// The group (board) is published as the audience per FEP-1b12.
 func standardObject(obj ObjectBase) map[string]interface{} {
+	obj = sanitizeObjectForPublicAP(obj)
+
 	raw, err := json.Marshal(obj)
 	if err != nil {
 		return map[string]interface{}{"id": obj.Id}
@@ -172,12 +172,11 @@ func standardObject(obj ObjectBase) map[string]interface{} {
 	}
 
 	if obj.Actor != "" {
-		m["attributedTo"] = obj.Actor
-		m["audience"] = obj.Actor
-
-		if obj.AttributedTo != "" && obj.AttributedTo != obj.Actor {
-			m["postername"] = obj.AttributedTo
+		if obj.AttributedTo == "" {
+			m["attributedTo"] = obj.Actor
 		}
+
+		m["audience"] = obj.Actor
 	}
 
 	// "actor" is an activity property in AS2, not a note property. A Note
@@ -185,6 +184,11 @@ func standardObject(obj ObjectBase) map[string]interface{} {
 	// document with collection-shaped structs, and apx implementations are
 	// known to react badly to activity vocabulary on Note objects.
 	delete(m, "actor")
+	delete(m, "postername")
+	delete(m, "bcc")
+	delete(m, "bto")
+	delete(m, "alias")
+	delete(m, "tripcode")
 
 	// Readers on Mastodon/Mitra render "content" as HTML: a plain-text board
 	// post without paragraphs arrives there as one collapsed line.
@@ -344,6 +348,59 @@ func hasAnyKey(m map[string]interface{}, keys ...string) bool {
 	}
 
 	return false
+}
+
+func sanitizeObjectForPublicAP(obj ObjectBase) ObjectBase {
+	obj.Alias = ""
+	obj.TripCode = ""
+	obj.Bcc = nil
+	obj.Bto = nil
+	obj.ContentHTML = ""
+
+	if obj.AttributedTo != "" && !isIRI(obj.AttributedTo) {
+		if obj.Actor != "" {
+			obj.AttributedTo = obj.Actor
+		} else {
+			obj.AttributedTo = ""
+		}
+	}
+
+	obj.Replies = sanitizeCollectionBase(obj.Replies)
+	obj.Attachment = sanitizeObjectSlice(obj.Attachment)
+	obj.Tag = sanitizeObjectSlice(obj.Tag)
+	obj.Url = sanitizeObjectSlice(obj.Url)
+
+	return obj
+}
+
+func sanitizeCollectionBase(coll CollectionBase) CollectionBase {
+	coll.Actor = Actor{Id: coll.Actor.Id, Type: coll.Actor.Type}
+	coll.OrderedItems = sanitizeObjectSlice(coll.OrderedItems)
+	coll.Items = sanitizeObjectSlice(coll.Items)
+	return coll
+}
+
+func sanitizeObjectSlice(items []ObjectBase) []ObjectBase {
+	if items == nil {
+		return nil
+	}
+
+	out := make([]ObjectBase, 0, len(items))
+	for _, item := range items {
+		out = append(out, sanitizeObjectForPublicAP(item))
+	}
+
+	return out
+}
+
+func sanitizeActivityForPublicAP(activity Activity) Activity {
+	activity.Bto = nil
+	activity.Object = sanitizeObjectForPublicAP(activity.Object)
+	return activity
+}
+
+func isIRI(s string) bool {
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
 }
 
 // StandardAnnounce builds a FEP-1b12 group rebroadcast (Announce) for the

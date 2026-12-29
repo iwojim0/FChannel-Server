@@ -259,13 +259,31 @@ func TestLegacyMarshalUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	legacy, err := json.MarshalIndent(announce, "", "\t")
+	legacy, err := marshalActivityFor(announce, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	if string(outLegacy) != string(legacy) {
-		t.Fatal("legacy marshal changed; wire compatibility with other FChannel-Server instances broken")
+		t.Fatal("legacy marshal is not deterministic")
+	}
+
+	var decoded map[string]interface{}
+	if err := json.Unmarshal(outLegacy, &decoded); err != nil {
+		t.Fatal(err)
+	}
+
+	obj, ok := decoded["object"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("legacy announce object missing: %v", decoded)
+	}
+
+	if obj["attributedTo"] != "http://localhost:8081/actor/4" {
+		t.Fatalf("anonymous poster name leaked into legacy AP: %v", obj["attributedTo"])
+	}
+
+	if strings.Contains(string(outLegacy), "gus") {
+		t.Fatalf("legacy AP carried postername: %s", outLegacy)
 	}
 }
 
@@ -299,6 +317,9 @@ func TestStandardObjectAttributesBoard(t *testing.T) {
 	note.Id = "http://localhost:8081/actor/4/post/123"
 	note.Actor = "http://localhost:8081/actor/4"
 	note.AttributedTo = "gus"
+	note.TripCode = "secret"
+	note.Alias = "cc:RU id:secret"
+	note.Bcc = []string{"https://example.test/hidden"}
 	note.Content = "hello"
 
 	m := standardObject(note)
@@ -311,8 +332,56 @@ func TestStandardObjectAttributesBoard(t *testing.T) {
 		t.Fatalf("audience must be community actor, got %v", m["audience"])
 	}
 
-	if m["postername"] != "gus" {
-		t.Fatalf("original attributedTo lost, postername=%v", m["postername"])
+	for _, key := range []string{"postername", "tripcode", "alias", "bcc"} {
+		if _, ok := m[key]; ok {
+			t.Fatalf("%s must not be exposed, got %v", key, m[key])
+		}
+	}
+}
+
+func TestStandardObjectKeepsRemoteAuthorIRI(t *testing.T) {
+	note := ObjectBase{}
+	note.Type = "Note"
+	note.Id = "http://localhost:8081/fedi/remote"
+	note.Actor = "http://localhost:8081/fedi"
+	note.AttributedTo = "http://mitra.example/actors/alice"
+	note.Content = "hello"
+
+	m := standardObject(note)
+
+	if m["attributedTo"] != "http://mitra.example/actors/alice" {
+		t.Fatalf("remote author IRI must be preserved, got %v", m["attributedTo"])
+	}
+}
+
+func TestMarshalActivityStripsPrivateFields(t *testing.T) {
+	act := Activity{}
+	act.Type = "Create"
+	act.Actor = &Actor{Id: "http://localhost:8081/actor/4"}
+	act.Bto = []string{"http://localhost:8081/hidden"}
+	act.Object = ObjectBase{
+		Type:         "Note",
+		Id:           "http://localhost:8081/actor/4/post/123",
+		Actor:        "http://localhost:8081/actor/4",
+		AttributedTo: "gus",
+		Content:      "hello",
+		Alias:        "id:secret",
+		TripCode:     "secret",
+		Bcc:          []string{"http://localhost:8081/hidden"},
+	}
+
+	for _, standard := range []bool{false, true} {
+		out, err := marshalActivityFor(act, standard)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		s := string(out)
+		for _, want := range []string{"gus", "secret", "hidden", "tripcode", "alias", "bto", "bcc"} {
+			if strings.Contains(s, want) {
+				t.Fatalf("standard=%v leaked %q: %s", standard, want, s)
+			}
+		}
 	}
 }
 
@@ -421,12 +490,12 @@ func TestStandardObjectOmitsActor(t *testing.T) {
 		t.Fatalf("standard note document carries actor: %+v", doc)
 	}
 
-	if doc["attributedTo"] != "http://localhost/fedi" || doc["audience"] != "http://localhost/fedi" {
-		t.Fatalf("board audience lost: %+v", doc)
+	if doc["attributedTo"] != "http://example.test/users/alice" || doc["audience"] != "http://localhost/fedi" {
+		t.Fatalf("remote author or board audience lost: %+v", doc)
 	}
 
-	if doc["postername"] != "http://example.test/users/alice" {
-		t.Fatalf("poster name lost: %+v", doc)
+	if _, ok := doc["postername"]; ok {
+		t.Fatalf("postername must not be exposed: %+v", doc)
 	}
 }
 
