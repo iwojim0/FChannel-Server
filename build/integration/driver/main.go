@@ -462,6 +462,10 @@ func main() {
 			Object: mention,
 		}
 
+		if !activitypub.IsOffBoardInteraction(mention) {
+			log.Fatalf("FAIL: mention with foreign parent %q was not detected as off-board", parent)
+		}
+
 		if err := actor.ProcessInboxCreate(activity); err != nil {
 			log.Fatalf("FAIL: ProcessInboxCreate: %v", err)
 		}

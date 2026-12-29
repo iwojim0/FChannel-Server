@@ -105,7 +105,10 @@ func ActorInboxActivity(ctx *fiber.Ctx) error {
 	case "Create":
 		// Standard servers address Create with #Public and collection
 		// IRIs; only addresses resolving to a local actor are processed.
-		// Relaying to the receiving board's own followers is preserved.
+		// Relaying to the receiving board's own followers is preserved
+		// only for interactions the board is actually participating in.
+		offBoard := activitypub.IsOffBoardInteraction(activity.Object)
+
 		for _, e := range activity.To {
 			target, ok := resolveLocalRecipient(e)
 			if !ok {
@@ -114,6 +117,13 @@ func ActorInboxActivity(ctx *fiber.Ctx) error {
 
 			if err := target.ProcessInboxCreate(activity); err != nil {
 				config.Log.Printf("Create processing for %s: %v", e, err)
+				continue
+			}
+
+			if offBoard {
+				if config.ApDebug {
+					config.Log.Printf("APDEBUG skip relay for off-board interaction %s to %s", activity.Object.Id, e)
+				}
 				continue
 			}
 

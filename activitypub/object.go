@@ -153,6 +153,18 @@ func (obj ObjectBase) GetThreadRoot() string {
 	return root
 }
 
+// IsOffBoardInteraction reports whether obj is an answer to a note the server
+// does not know as part of any local thread. Such activities are mentions of a
+// board, not board-authored posts, so they must be cached but not relayed to
+// the receiving board's followers.
+func IsOffBoardInteraction(obj ObjectBase) bool {
+	if len(obj.InReplyTo) == 0 || obj.InReplyTo[0].Id == "" {
+		return false
+	}
+
+	return (ObjectBase{Id: obj.InReplyTo[0].Id}).GetThreadRoot() == ""
+}
+
 func (obj ObjectBase) CreatePreview() *NestedObjectBase {
 	var nPreview NestedObjectBase
 
