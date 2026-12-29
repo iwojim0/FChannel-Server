@@ -954,7 +954,8 @@ func GetActorOutbox(ctx *fiber.Ctx) error {
 		return ctx.SendStatus(404)
 	}
 
-	doc, err := actor.OutboxDocument()
+	page := strings.EqualFold(ctx.Query("page"), "true")
+	doc, err := actor.OutboxDocument(page)
 	if err != nil {
 		return ctx.SendStatus(404)
 	}

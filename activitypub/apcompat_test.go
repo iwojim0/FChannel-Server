@@ -1081,9 +1081,9 @@ func TestStandardOutboxUsesAnnounceActivities(t *testing.T) {
 		Followers: "http://localhost/fedi/followers",
 	}
 
-	doc := StandardOutboxCollection(actor, []string{"http://localhost/fedi/post/1"}, 1)
+	doc := StandardOutboxCollection(actor, []string{"http://localhost/fedi/post/1"}, 1, false)
 
-	if doc["type"] != "OrderedCollection" || doc["id"] != actor.Outbox {
+	if doc["type"] != "OrderedCollection" || doc["id"] != actor.Outbox || doc["first"] != actor.Outbox+"?page=true" {
 		t.Fatalf("outbox collection malformed: %+v", doc)
 	}
 
@@ -1162,10 +1162,16 @@ func TestStandardActorDocumentAdvertisesMembers(t *testing.T) {
 func TestStandardMembersCollectionUsesHasMember(t *testing.T) {
 	actor := Actor{Id: "http://localhost/fedi"}
 
-	doc := StandardMembersCollection(actor, []string{"https://mitra.example/actors/alice"}, 1)
+	doc := StandardMembersCollection(actor, []string{"https://mitra.example/actors/alice"}, 1, false)
 
-	if doc["type"] != "OrderedCollection" || doc["id"] != actor.Id+"/members" {
+	if doc["type"] != "OrderedCollection" || doc["id"] != actor.Id+"/members" || doc["first"] != actor.Id+"/members?page=true" {
 		t.Fatalf("members collection malformed: %+v", doc)
+	}
+
+	pageDoc := StandardMembersCollection(actor, []string{"https://mitra.example/actors/alice"}, 1, true)
+
+	if pageDoc["type"] != "OrderedCollectionPage" || pageDoc["id"] != doc["first"] || pageDoc["partOf"] != doc["id"] {
+		t.Fatalf("members page malformed: %+v", pageDoc)
 	}
 
 	items, ok := doc["orderedItems"].([]interface{})
@@ -1184,6 +1190,27 @@ func TestStandardMembersCollectionUsesHasMember(t *testing.T) {
 
 	if item["actor"] != "https://mitra.example/actors/alice" || item["target"] != actor.Id || item["origin"] != "https://mitra.example/" {
 		t.Fatalf("HasMember fields malformed: %+v", item)
+	}
+}
+
+func TestStandardSocialCollectionSupportsPageDocument(t *testing.T) {
+	id := "http://localhost/fedi/followers"
+
+	base := StandardSocialCollectionDocument(id, []string{"http://localhost/remote"}, 1, false)
+
+	if base["type"] != "OrderedCollection" || base["id"] != id || base["first"] != id+"?page=true" {
+		t.Fatalf("social collection malformed: %+v", base)
+	}
+
+	items, ok := base["orderedItems"].([]interface{})
+	if !ok || len(items) != 1 || items[0] != "http://localhost/remote" {
+		t.Fatalf("social collection lost follower IRI: %+v", base["orderedItems"])
+	}
+
+	page := StandardSocialCollectionDocument(id, []string{"http://localhost/remote"}, 1, true)
+
+	if page["type"] != "OrderedCollectionPage" || page["id"] != id+"?page=true" || page["partOf"] != id {
+		t.Fatalf("social collection page malformed: %+v", page)
 	}
 }
 

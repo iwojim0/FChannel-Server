@@ -582,7 +582,7 @@ func StandardOutboxActivity(actor Actor, noteID string) map[string]interface{} {
 	return doc
 }
 
-func StandardOutboxCollection(actor Actor, noteIDs []string, total int) map[string]interface{} {
+func StandardOutboxCollection(actor Actor, noteIDs []string, total int, page bool) map[string]interface{} {
 	items := make([]interface{}, 0, len(noteIDs))
 
 	for _, id := range noteIDs {
@@ -593,18 +593,10 @@ func StandardOutboxCollection(actor Actor, noteIDs []string, total int) map[stri
 		items = append(items, StandardOutboxActivity(actor, id))
 	}
 
-	doc := map[string]interface{}{
-		"@context":     standardContext(),
-		"id":           actor.Outbox,
-		"type":         "OrderedCollection",
-		"totalItems":   total,
-		"orderedItems": items,
-	}
-
-	return doc
+	return StandardCollectionDocument(actor.Outbox, items, total, page)
 }
 
-func StandardMembersCollection(actor Actor, memberIDs []string, total int) map[string]interface{} {
+func StandardMembersCollection(actor Actor, memberIDs []string, total int, page bool) map[string]interface{} {
 	collectionID := actor.Id + "/members"
 	items := make([]interface{}, 0, len(memberIDs))
 
@@ -630,12 +622,39 @@ func StandardMembersCollection(actor Actor, memberIDs []string, total int) map[s
 		items = append(items, item)
 	}
 
+	return StandardCollectionDocument(collectionID, items, total, page)
+}
+
+func StandardSocialCollectionDocument(collectionID string, memberIDs []string, total int, page bool) map[string]interface{} {
+	items := make([]interface{}, 0, len(memberIDs))
+
+	for _, id := range memberIDs {
+		if id == "" {
+			continue
+		}
+
+		items = append(items, id)
+	}
+
+	return StandardCollectionDocument(collectionID, items, total, page)
+}
+
+func StandardCollectionDocument(collectionID string, items []interface{}, total int, page bool) map[string]interface{} {
+	first := collectionID + "?page=true"
+
 	doc := map[string]interface{}{
 		"@context":     standardContext(),
-		"id":           collectionID,
 		"type":         "OrderedCollection",
+		"id":           collectionID,
 		"totalItems":   total,
 		"orderedItems": items,
+		"first":        first,
+	}
+
+	if page {
+		doc["type"] = "OrderedCollectionPage"
+		doc["id"] = first
+		doc["partOf"] = collectionID
 	}
 
 	return doc

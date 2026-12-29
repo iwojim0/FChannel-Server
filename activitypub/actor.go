@@ -708,29 +708,26 @@ func (actor Actor) GetFollowersTotal() (int, error) {
 }
 
 func (actor Actor) GetFollowersResp(ctx *fiber.Ctx) error {
-	var following Collection
-	var err error
-
-	following.AtContext.Context = "https://www.w3.org/ns/activitystreams"
-	following.Type = "OrderedCollection"
-	following.Id = actor.Followers
-	following.TotalItems, err = actor.GetFollowersTotal()
-
+	items, err := actor.GetFollower()
 	if err != nil {
 		return util.MakeError(err, "GetFollowersResp")
 	}
 
-	following.Items, err = actor.GetFollower()
-
-	if err != nil {
-		return util.MakeError(err, "GetFollowersResp")
+	followerIDs := make([]string, 0, len(items))
+	for _, follower := range items {
+		if follower.Id != "" {
+			followerIDs = append(followerIDs, follower.Id)
+		}
 	}
 
-	enc, _ := json.MarshalIndent(following, "", "\t")
-	ctx.Response().Header.Set("Content-Type", config.ActivityStreams)
-	_, err = ctx.Write(enc)
+	total, err := actor.GetFollowersTotal()
+	if err != nil {
+		total = len(followerIDs)
+	}
 
-	return util.MakeError(err, "")
+	doc := StandardSocialCollectionDocument(actor.Followers, followerIDs, total, collectionPageRequested(ctx))
+
+	return writeCollectionResponse(ctx, doc, "GetFollowersResp")
 }
 
 // GetMembersResp serves the FEP-1b12 members collection of a group actor.
@@ -752,43 +749,32 @@ func (actor Actor) GetMembersResp(ctx *fiber.Ctx) error {
 		total = len(memberIDs)
 	}
 
-	doc := StandardMembersCollection(actor, memberIDs, total)
+	doc := StandardMembersCollection(actor, memberIDs, total, collectionPageRequested(ctx))
 
-	enc, err := json.MarshalIndent(doc, "", "\t")
-	if err != nil {
-		return util.MakeError(err, "GetMembersResp")
-	}
-
-	ctx.Response().Header.Set("Content-Type", config.ActivityStreams)
-	_, err = ctx.Write(enc)
-
-	return util.MakeError(err, "GetMembersResp")
+	return writeCollectionResponse(ctx, doc, "GetMembersResp")
 }
 
 func (actor Actor) GetFollowingResp(ctx *fiber.Ctx) error {
-	var following Collection
-	var err error
-
-	following.AtContext.Context = "https://www.w3.org/ns/activitystreams"
-	following.Type = "OrderedCollection"
-	following.Id = actor.Following
-	following.TotalItems, err = actor.GetFollowingTotal()
-
+	items, err := actor.GetFollowing()
 	if err != nil {
 		return util.MakeError(err, "GetFollowingResp")
 	}
 
-	following.Items, err = actor.GetFollowing()
-
-	if err != nil {
-		return util.MakeError(err, "GetFollowingResp")
+	followingIDs := make([]string, 0, len(items))
+	for _, following := range items {
+		if following.Id != "" {
+			followingIDs = append(followingIDs, following.Id)
+		}
 	}
 
-	enc, _ := json.MarshalIndent(following, "", "\t")
-	ctx.Response().Header.Set("Content-Type", config.ActivityStreams)
-	_, err = ctx.Write(enc)
+	total, err := actor.GetFollowingTotal()
+	if err != nil {
+		total = len(followingIDs)
+	}
 
-	return util.MakeError(err, "GetFollowingResp")
+	doc := StandardSocialCollectionDocument(actor.Following, followingIDs, total, collectionPageRequested(ctx))
+
+	return writeCollectionResponse(ctx, doc, "GetFollowingResp")
 }
 
 func (actor Actor) GetImgTotal() (int, error) {
@@ -829,7 +815,7 @@ func (actor Actor) GetPostTotal() (int, error) {
 	return count, nil
 }
 
-func (actor Actor) OutboxDocument() (map[string]interface{}, error) {
+func (actor Actor) OutboxDocument(page bool) (map[string]interface{}, error) {
 	c, err := actor.GetCollection()
 	if err != nil {
 		return nil, util.MakeError(err, "OutboxDocument")
@@ -848,24 +834,32 @@ func (actor Actor) OutboxDocument() (map[string]interface{}, error) {
 		total = len(ids)
 	}
 
-	return StandardOutboxCollection(actor, ids, total), nil
+	return StandardOutboxCollection(actor, ids, total, page), nil
 }
 
 func (actor Actor) GetOutbox(ctx *fiber.Ctx) error {
-	doc, err := actor.OutboxDocument()
+	doc, err := actor.OutboxDocument(collectionPageRequested(ctx))
 	if err != nil {
 		return util.MakeError(err, "GetOutbox")
 	}
 
+	return writeCollectionResponse(ctx, doc, "GetOutbox")
+}
+
+func collectionPageRequested(ctx *fiber.Ctx) bool {
+	return ctx != nil && strings.EqualFold(ctx.Query("page"), "true")
+}
+
+func writeCollectionResponse(ctx *fiber.Ctx, doc map[string]interface{}, fn string) error {
 	enc, err := json.MarshalIndent(doc, "", "\t")
 	if err != nil {
-		return util.MakeError(err, "GetOutbox")
+		return util.MakeError(err, fn)
 	}
 
 	ctx.Response().Header.Set("Content-Type", config.ActivityStreams)
 	_, err = ctx.Write(enc)
 
-	return util.MakeError(err, "GetOutbox")
+	return util.MakeError(err, fn)
 }
 
 func (actor Actor) GetRecentPosts() ([]ObjectBase, error) {
