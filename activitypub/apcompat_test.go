@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gofiber/fiber/v2"
 )
 
 const mastodonNote = `{
@@ -870,6 +872,82 @@ func TestIsNonActorAddressSkipsNonDeliverableAudiences(t *testing.T) {
 	} {
 		if IsNonActorAddress(id) {
 			t.Fatalf("%q must stay deliverable", id)
+		}
+	}
+}
+
+func TestGetToFromJsonParsesObjectIRIs(t *testing.T) {
+	raw := []byte(`[{"type":"Person","id":"https://example.test/a"},{"type":"Collection","href":"https://example.test/b"}]`)
+
+	got, err := GetToFromJson(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(got) != 2 || got[0] != "https://example.test/a" || got[1] != "https://example.test/b" {
+		t.Fatalf("object audience not extracted: %#v", got)
+	}
+}
+
+func TestGetObjectFromJsonDropsNulls(t *testing.T) {
+	body := []byte(`{"@context":"https://www.w3.org/ns/activitystreams","type":"Note","id":"https://example.test/n/1","inReplyTo":null,"to":null,"tag":null}`)
+
+	obj, err := GetObjectFromJson(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(obj.InReplyTo) != 0 {
+		t.Fatalf("null inReplyTo created a phantom: %#v", obj.InReplyTo)
+	}
+
+	if len(obj.To) != 0 {
+		t.Fatalf("null to created a phantom: %#v", obj.To)
+	}
+
+	if len(obj.Tag) != 0 {
+		t.Fatalf("null tag created a phantom: %#v", obj.Tag)
+	}
+}
+
+func TestVerifyRejectsMalformedPEM(t *testing.T) {
+	actor := Actor{Id: "https://example.test/actor/1"}
+	actor.PublicKey.PublicKeyPem = "not a PEM"
+
+	if err := actor.Verify("Zm9v", "base"); err == nil {
+		t.Fatal("malformed PEM must fail instead of panicking")
+	}
+}
+
+func TestGetActivityFromJsonRejectsInvalidInput(t *testing.T) {
+	cases := map[string]string{
+		"bad-context":       `{"@context":"https://example.test/wrong","type":"Follow","actor":"https://example.test/a","object":"https://example.test/b"}`,
+		"missing-actor":     `{"@context":"https://www.w3.org/ns/activitystreams","type":"Follow","object":"https://example.test/b"}`,
+		"null-actor":        `{"@context":"https://www.w3.org/ns/activitystreams","type":"Follow","actor":null,"object":"https://example.test/b"}`,
+		"missing-object":    `{"@context":"https://www.w3.org/ns/activitystreams","type":"Follow","actor":"https://example.test/a"}`,
+		"null-object":       `{"@context":"https://www.w3.org/ns/activitystreams","type":"Follow","actor":"https://example.test/a","object":null}`,
+		"missing-type":      `{"@context":"https://www.w3.org/ns/activitystreams","actor":"https://example.test/a","object":"https://example.test/b"}`,
+	}
+
+	for name, body := range cases {
+		app := fiber.New()
+
+		app.Post("/", func(c *fiber.Ctx) error {
+			if _, err := GetActivityFromJson(c); err == nil {
+				return c.Status(500).SendString("accepted")
+			}
+
+			return c.Status(400).SendString("rejected")
+		})
+
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		if resp.StatusCode != 400 {
+			t.Fatalf("%s: invalid AP input must be rejected, got %d", name, resp.StatusCode)
 		}
 	}
 }

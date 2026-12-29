@@ -17,6 +17,13 @@ func normalizeObjectJSON(data []byte) ([]byte, error) {
 
 	changed := false
 
+	for key, raw := range fields {
+		if isJSONNull(raw) {
+			delete(fields, key)
+			changed = true
+		}
+	}
+
 	// "actor"/"attributedTo": object -> IRI string
 	for _, key := range []string{"actor", "attributedTo"} {
 		if raw, ok := fields[key]; ok {
@@ -314,6 +321,11 @@ func resolveMediaHref(raw json.RawMessage) (string, bool) {
 	return extractHref(raw)
 }
 
+func isJSONNull(raw json.RawMessage) bool {
+	var anyValue interface{}
+	return json.Unmarshal(raw, &anyValue) == nil && anyValue == nil
+}
+
 func isEmptyJSONString(raw json.RawMessage) bool {
 	var s string
 	return json.Unmarshal(raw, &s) == nil && s == ""
@@ -420,20 +432,28 @@ func normalizeCollectionJSON(data []byte) ([]byte, error) {
 		}
 
 		var out []json.RawMessage
+		changedHere := false
 
 		for _, item := range arr {
+			if isJSONNull(item) {
+				changedHere = true
+				continue
+			}
+
 			var s string
 			if err := json.Unmarshal(item, &s); err == nil {
 				obj, _ := json.Marshal(map[string]string{"id": s})
 				out = append(out, obj)
 				changed = true
+				changedHere = true
 				continue
 			}
 
 			out = append(out, item)
 		}
 
-		if changed {
+		if changedHere {
+			changed = true
 			replacement, _ := json.Marshal(out)
 			fields[key] = replacement
 		}

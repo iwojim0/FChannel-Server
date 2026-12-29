@@ -1122,7 +1122,10 @@ func (actor Actor) UnArchiveLast() error {
 }
 
 func (actor Actor) Verify(signature string, verify string) error {
-	sig, _ := base64.StdEncoding.DecodeString(signature)
+	sig, err := base64.StdEncoding.DecodeString(signature)
+	if err != nil {
+		return util.MakeError(err, "Verify")
+	}
 
 	if actor.PublicKey.PublicKeyPem == "" {
 		_actor, err := FingerActor(actor.Id)
@@ -1134,21 +1137,73 @@ func (actor Actor) Verify(signature string, verify string) error {
 		actor = _actor
 	}
 
+	if actor.PublicKey.PublicKeyPem == "" {
+		return util.MakeError(errors.New("missing public key"), "Verify")
+	}
+
 	block, _ := pem.Decode([]byte(actor.PublicKey.PublicKeyPem))
+	if block == nil {
+		return util.MakeError(errors.New("invalid public key PEM"), "Verify")
+	}
 
 	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
-
 	if err != nil {
 		return util.MakeError(err, "Verify")
+	}
+
+	rsaPub, ok := pub.(*rsa.PublicKey)
+	if !ok {
+		return util.MakeError(errors.New("public key is not RSA"), "Verify")
 	}
 
 	hashed := sha256.New()
 	hashed.Write([]byte(verify))
 
-	return rsa.VerifyPKCS1v15(pub.(*rsa.PublicKey), crypto.SHA256, hashed.Sum(nil), sig)
+	return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA256, hashed.Sum(nil), sig)
+}
+
+func keyBelongsToActor(actor Actor, keyID string) bool {
+	if keyID == "" || actor.Id == "" {
+		return false
+	}
+
+	if actor.PublicKey.Id != "" && actor.PublicKey.Id == keyID {
+		return true
+	}
+
+	return strings.HasPrefix(keyID, actor.Id+"#")
+}
+
+func (actor Actor) resolveTrustedActor() (Actor, error) {
+	if actor.Id == "" {
+		return Actor{}, errors.New("empty actor id")
+	}
+
+	if local, err := GetActorFromDB(actor.Id); err == nil && local.Id != "" {
+		return local, nil
+	}
+
+	if remote, err := GetActor(actor.Id); err == nil && remote.Id != "" && remote.IsActorDocument() {
+		return remote, nil
+	}
+
+	if remote, err := FingerActor(actor.Id); err == nil && remote.Id != "" && remote.IsActorDocument() {
+		return remote, nil
+	}
+
+	if local, _ := actor.IsLocal(); local && actor.PublicKey.PublicKeyPem != "" {
+		return actor, nil
+	}
+
+	return Actor{}, errors.New("cannot resolve signing actor")
 }
 
 func (actor Actor) VerifyHeaderSignature(ctx *fiber.Ctx) bool {
+	_, ok := actor.VerifyHeaderSignatureResolved(ctx)
+	return ok
+}
+
+func (actor Actor) VerifyHeaderSignatureResolved(ctx *fiber.Ctx) (Actor, bool) {
 	var sig string
 	var path string
 	var host string
@@ -1158,6 +1213,27 @@ func (actor Actor) VerifyHeaderSignature(ctx *fiber.Ctx) bool {
 	var contentLength string
 
 	s := ParseHeaderSignature(ctx.Get("Signature"))
+	if s.KeyId == "" || s.Signature == "" {
+		if config.ApDebug {
+			config.Log.Printf("APDEBUG verify fail: missing signature keyId or signature")
+		}
+		return Actor{}, false
+	}
+
+	trusted, err := actor.resolveTrustedActor()
+	if err != nil {
+		if config.ApDebug {
+			config.Log.Printf("APDEBUG verify fail: cannot resolve actor %q: %v", actor.Id, err)
+		}
+		return Actor{}, false
+	}
+
+	if !keyBelongsToActor(trusted, s.KeyId) {
+		if config.ApDebug {
+			config.Log.Printf("APDEBUG verify fail: keyId %q does not belong to %q/%q", s.KeyId, trusted.Id, trusted.PublicKey.Id)
+		}
+		return Actor{}, false
+	}
 
 	for i, e := range s.Headers {
 		var nl string
@@ -1190,22 +1266,13 @@ func (actor Actor) VerifyHeaderSignature(ctx *fiber.Ctx) bool {
 		}
 	}
 
-	if s.KeyId != actor.PublicKey.Id {
-		if actor.Id == "" || !strings.HasPrefix(s.KeyId, actor.Id+"#") {
-			if config.ApDebug {
-				config.Log.Printf("APDEBUG verify fail: keyId %q vs actor %q/%q", s.KeyId, actor.Id, actor.PublicKey.Id)
-			}
-			return false
-		}
-	}
-
 	t, _ := time.Parse(time.RFC1123, date)
 
 	if time.Now().UTC().Sub(t).Seconds() > 75 {
 		if config.ApDebug {
 			config.Log.Printf("APDEBUG verify fail: date skew for %q", date)
 		}
-		return false
+		return Actor{}, false
 	}
 
 	if digest != "" {
@@ -1214,18 +1281,18 @@ func (actor Actor) VerifyHeaderSignature(ctx *fiber.Ctx) bool {
 			if config.ApDebug {
 				config.Log.Printf("APDEBUG verify fail: digest %q != %q", digest, expected)
 			}
-			return false
+			return Actor{}, false
 		}
 	}
 
-	if actor.Verify(s.Signature, sig) != nil {
+	if trusted.Verify(s.Signature, sig) != nil {
 		if config.ApDebug {
-			config.Log.Printf("APDEBUG verify fail: signature invalid for actor %q sigstring %q", actor.Id, sig)
+			config.Log.Printf("APDEBUG verify fail: signature invalid for actor %q sigstring %q", trusted.Id, sig)
 		}
-		return false
+		return Actor{}, false
 	}
 
-	return true
+	return trusted, true
 }
 
 func (actor Actor) WriteCache() error {

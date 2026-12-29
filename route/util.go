@@ -94,33 +94,33 @@ func GetActorPost(ctx *fiber.Ctx, path string) error {
 	collection, err := obj.GetCollectionFromPath()
 
 	if err != nil {
+		return Send404(ctx)
+	}
+
+	if len(collection.OrderedItems) == 0 {
+		return Send404(ctx)
+	}
+
+	post := collection.OrderedItems[0]
+
+	// Standard AP clients (Mitra/Mastodon) verify that the document
+	// served at an object IRI has that IRI as its top-level "id" and
+	// classify a document by its type and properties: an "orderedItems"
+	// (or "actor") on a Note makes apx treat it as a Collection and stop
+	// rendering it as a post. Serve a clean AS2 Note — id, type,
+	// attributedTo, audience, to/cc and the nested replies collection —
+	// so the thread stays discoverable through replies without the
+	// legacy collection wrapper.
+	note := activitypub.StandardNoteDocument(post)
+
+	enc, err := json.MarshalIndent(note, "", "\t")
+	if err != nil {
 		return util.MakeError(err, "GetActorPost")
 	}
 
-	if len(collection.OrderedItems) > 0 {
-		post := collection.OrderedItems[0]
-
-		// Standard AP clients (Mitra/Mastodon) verify that the document
-		// served at an object IRI has that IRI as its top-level "id" and
-		// classify a document by its type and properties: an "orderedItems"
-		// (or "actor") on a Note makes apx treat it as a Collection and stop
-		// rendering it as a post. Serve a clean AS2 Note — id, type,
-		// attributedTo, audience, to/cc and the nested replies collection —
-		// so the thread stays discoverable through replies without the
-		// legacy collection wrapper.
-		note := activitypub.StandardNoteDocument(post)
-
-		enc, err := json.MarshalIndent(note, "", "\t")
-		if err != nil {
-			return util.MakeError(err, "GetActorPost")
-		}
-
-		ctx.Response().Header.Set("Content-Type", "application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\"")
-		_, err = ctx.Write(enc)
-		return util.MakeError(err, "GetActorPost")
-	}
-
-	return nil
+	ctx.Response().Header.Set("Content-Type", "application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\"")
+	_, err = ctx.Write(enc)
+	return util.MakeError(err, "GetActorPost")
 }
 
 func ParseOutboxRequest(ctx *fiber.Ctx, actor activitypub.Actor) error {
@@ -273,115 +273,109 @@ func ParseOutboxRequest(ctx *fiber.Ctx, actor activitypub.Actor) error {
 	} else { // json request
 		activity, err := activitypub.GetActivityFromJson(ctx)
 		if err != nil {
+			return Send400(ctx, "invalid ActivityPub activity")
+		}
+
+		trustedActor, ok := activity.Actor.VerifyHeaderSignatureResolved(ctx)
+		if !ok || trustedActor.Id != actor.Id {
+			ctx.Response().Header.Set("Status", "403")
+			_, err = ctx.Write([]byte(""))
 			return util.MakeError(err, "ParseOutboxRequest")
 		}
 
-		if res, _ := activity.IsLocal(); res {
-			if res := activity.Actor.VerifyHeaderSignature(ctx); err == nil && !res {
-				ctx.Response().Header.Set("Status", "403")
-				_, err = ctx.Write([]byte(""))
+		activity.Actor = &trustedActor
+
+		switch activity.Type {
+		case "Create":
+			ctx.Response().Header.Set("Status", "403")
+			_, err = ctx.Write([]byte(""))
+			break
+
+		case "Follow":
+			validActor := (activity.Object.Actor != "")
+			validLocalActor := (activity.Actor.Id == actor.Id)
+
+			var rActivity activitypub.Activity
+
+			if validActor && validLocalActor {
+				rActivity = activity.AcceptFollow()
+				rActivity, err = rActivity.SetActorFollowing()
+
+				if err != nil {
+					return util.MakeError(err, "ParseOutboxRequest")
+				}
+
+				if err := activity.MakeRequestInbox(); err != nil {
+					return util.MakeError(err, "ParseOutboxRequest")
+				}
+			}
+
+			instanceActor, _ := activitypub.GetActorFromDB(config.Domain)
+			webfinger.FollowingBoards, err = instanceActor.GetFollowing()
+
+			if err != nil {
 				return util.MakeError(err, "ParseOutboxRequest")
 			}
 
-			switch activity.Type {
-			case "Create":
-				ctx.Response().Header.Set("Status", "403")
-				_, err = ctx.Write([]byte(""))
-				break
+			webfinger.Boards, err = webfinger.GetBoardCollection()
 
-			case "Follow":
-				validActor := (activity.Object.Actor != "")
-				validLocalActor := (activity.Actor.Id == actor.Id)
-
-				var rActivity activitypub.Activity
-
-				if validActor && validLocalActor {
-					rActivity = activity.AcceptFollow()
-					rActivity, err = rActivity.SetActorFollowing()
-
-					if err != nil {
-						return util.MakeError(err, "ParseOutboxRequest")
-					}
-
-					if err := activity.MakeRequestInbox(); err != nil {
-						return util.MakeError(err, "ParseOutboxRequest")
-					}
-				}
-
-				actor, _ := activitypub.GetActorFromDB(config.Domain)
-				webfinger.FollowingBoards, err = actor.GetFollowing()
-
-				if err != nil {
-					return util.MakeError(err, "ParseOutboxRequest")
-				}
-
-				webfinger.Boards, err = webfinger.GetBoardCollection()
-
-				if err != nil {
-					return util.MakeError(err, "ParseOutboxRequest")
-				}
-				break
-
-			case "Delete":
-				config.Log.Println("This is a delete")
-				ctx.Response().Header.Set("Status", "403")
-				_, err = ctx.Write([]byte("could not process activity"))
-				break
-
-			case "Note":
-				ctx.Response().Header.Set("Status", "403")
-				_, err = ctx.Write([]byte("could not process activity"))
-				break
-
-			case "New":
-				name := activity.Object.Alias
-				prefname := activity.Object.Name
-				summary := activity.Object.Summary
-				restricted := activity.Object.Sensitive
-
-				actor, err := db.CreateNewBoard(*activitypub.CreateNewActor(name, prefname, summary, config.AuthReq, restricted))
-				if err != nil {
-					return util.MakeError(err, "ParseOutboxRequest")
-				}
-
-				if actor.Id != "" {
-					var board []activitypub.ObjectBase
-					var item activitypub.ObjectBase
-					var removed bool = false
-
-					item.Id = actor.Id
-					for _, e := range webfinger.FollowingBoards {
-						if e.Id != item.Id {
-							board = append(board, e)
-						} else {
-							removed = true
-						}
-					}
-
-					if !removed {
-						board = append(board, item)
-					}
-
-					webfinger.FollowingBoards = board
-					webfinger.Boards, err = webfinger.GetBoardCollection()
-					return util.MakeError(err, "ParseOutboxRequest")
-				}
-
-				ctx.Response().Header.Set("Status", "403")
-				_, err = ctx.Write([]byte(""))
-				break
-
-			default:
-				ctx.Response().Header.Set("status", "403")
-				_, err = ctx.Write([]byte("could not process activity"))
+			if err != nil {
+				return util.MakeError(err, "ParseOutboxRequest")
 			}
-		} else if err != nil {
-			return util.MakeError(err, "ParseOutboxRequest")
-		} else {
-			config.Log.Println("is NOT activity")
+			break
+
+		case "Delete":
+			config.Log.Println("This is a delete")
 			ctx.Response().Header.Set("Status", "403")
 			_, err = ctx.Write([]byte("could not process activity"))
-			return util.MakeError(err, "ParseOutboxRequest")
+			break
+
+		case "Note":
+			ctx.Response().Header.Set("Status", "403")
+			_, err = ctx.Write([]byte("could not process activity"))
+			break
+
+		case "New":
+			name := activity.Object.Alias
+			prefname := activity.Object.Name
+			summary := activity.Object.Summary
+			restricted := activity.Object.Sensitive
+
+			newActor, err := db.CreateNewBoard(*activitypub.CreateNewActor(name, prefname, summary, config.AuthReq, restricted))
+			if err != nil {
+				return util.MakeError(err, "ParseOutboxRequest")
+			}
+
+			if newActor.Id != "" {
+				var board []activitypub.ObjectBase
+				var item activitypub.ObjectBase
+				var removed bool = false
+
+				item.Id = newActor.Id
+				for _, e := range webfinger.FollowingBoards {
+					if e.Id != item.Id {
+						board = append(board, e)
+					} else {
+						removed = true
+					}
+				}
+
+				if !removed {
+					board = append(board, item)
+				}
+
+				webfinger.FollowingBoards = board
+				webfinger.Boards, err = webfinger.GetBoardCollection()
+				return util.MakeError(err, "ParseOutboxRequest")
+			}
+
+			ctx.Response().Header.Set("Status", "403")
+			_, err = ctx.Write([]byte(""))
+			break
+
+		default:
+			ctx.Response().Header.Set("status", "403")
+			_, err = ctx.Write([]byte("could not process activity"))
 		}
 	}
 

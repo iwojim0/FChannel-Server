@@ -39,8 +39,8 @@ func resolveLocalRecipient(address string) (activitypub.Actor, bool) {
 }
 
 func ActorInbox(ctx *fiber.Ctx) error {
-	actor, _ := activitypub.GetActorFromDB(config.Domain + "/" + ctx.Params("actor"))
-	if actor.Name == "overboard" {
+	actor, err := activitypub.GetActorFromDB(config.Domain + "/" + ctx.Params("actor"))
+	if err != nil || actor.Id == "" || actor.Name == "overboard" {
 		return ctx.SendStatus(404)
 	}
 
@@ -61,22 +61,11 @@ func ActorInboxActivity(ctx *fiber.Ctx) error {
 	activity, err := activitypub.GetActivityFromJson(ctx)
 
 	if err != nil {
-		return util.MakeError(err, "ActorInbox")
+		return route.Send400(ctx, "invalid ActivityPub activity")
 	}
 
-	if activity.Actor.PublicKey.Id == "" {
-		nActor, err := activitypub.FingerActor(activity.Actor.Id)
-		if err != nil {
-			if config.ApDebug {
-				config.Log.Printf("APDEBUG inbox %s: cannot finger %s: %v", ctx.Path(), activity.Actor.Id, err)
-			}
-			return util.MakeError(err, "ActorInbox")
-		}
-
-		activity.Actor = &nActor
-	}
-
-	if !activity.Actor.VerifyHeaderSignature(ctx) {
+	trustedActor, ok := activity.Actor.VerifyHeaderSignatureResolved(ctx)
+	if !ok {
 		if activity.Type == "Accept" || activity.Type == "Reject" {
 			// Never answer follow confirmations with a rejection: it can
 			// only create a rejection ping-pong loop between two servers.
@@ -92,6 +81,8 @@ func ActorInboxActivity(ctx *fiber.Ctx) error {
 		response := activity.Reject()
 		return response.MakeRequestInbox()
 	}
+
+	activity.Actor = &trustedActor
 
 	// An incoming document in the standard dialect marks the sender's
 	// instance as a standard peer so the answer (Accept, Announce, ...) is
@@ -506,14 +497,13 @@ func MakeActorPost(ctx *fiber.Ctx) error {
 func ActorPost(ctx *fiber.Ctx) error {
 	actor, err := activitypub.GetActorByNameFromDB(ctx.Params("actor"))
 
-	if err != nil {
-		return nil
+	if err != nil || actor.Id == "" {
+		return ctx.Status(404).Render("404", fiber.Map{})
 	}
 
 	// this is a activitpub json request return json instead of html page
 	if activitypub.AcceptActivity(ctx.Get("Accept")) {
-		route.GetActorPost(ctx, ctx.Path())
-		return nil
+		return route.GetActorPost(ctx, ctx.Path())
 	}
 
 	re := regexp.MustCompile("\\w+$")
@@ -959,9 +949,16 @@ func ActorArchive(ctx *fiber.Ctx) error {
 }
 
 func GetActorOutbox(ctx *fiber.Ctx) error {
-	actor, _ := webfinger.GetActorFromPath(ctx.Path(), "/")
+	actor, err := webfinger.GetActorFromPath(ctx.Path(), "/")
+	if err != nil || actor.Id == "" {
+		return ctx.SendStatus(404)
+	}
 
-	collection, _ := actor.GetCollection()
+	collection, err := actor.GetCollection()
+	if err != nil {
+		return ctx.SendStatus(404)
+	}
+
 	collection.AtContext.Context = "https://www.w3.org/ns/activitystreams"
 	collection.Actor = actor
 	collection.Type = "OrderedCollection"
@@ -973,7 +970,7 @@ func GetActorOutbox(ctx *fiber.Ctx) error {
 	enc, _ := json.Marshal(collection)
 
 	ctx.Response().Header.Add("Content-Type", config.ActivityStreams)
-	_, err := ctx.Write(enc)
+	_, err = ctx.Write(enc)
 
 	return err
 }

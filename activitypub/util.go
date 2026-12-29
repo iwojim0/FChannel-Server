@@ -2,6 +2,7 @@ package activitypub
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/ioutil"
 	"mime/multipart"
@@ -110,60 +111,77 @@ func GetActivityFromJson(ctx *fiber.Ctx) (Activity, error) {
 		return nActivity, util.MakeError(err, "GetActivityFromJson")
 	}
 
-	if res, err := HasContextFromJson(respActivity.AtContextRaw.Context); err == nil && res {
-		var jObj ObjectBase
-
-		if respActivity.Type == "Note" {
-			jObj, err = GetObjectFromJson(ctx.Body())
-			if err != nil {
-				return nActivity, util.MakeError(err, "GetActivityFromJson")
-			}
-
-			nType = "Create"
-		} else {
-			jObj, err = GetObjectFromJson(respActivity.ObjectRaw)
-			if err != nil {
-				return nActivity, util.MakeError(err, "GetActivityFromJson")
-			}
-
-			nType = respActivity.Type
-		}
-
-		actor, err := GetActorFromJson(respActivity.ActorRaw)
-		if err != nil {
-			return nActivity, util.MakeError(err, "GetActivityFromJson")
-		}
-
-		to, err := GetToFromJson(respActivity.ToRaw)
-		if err != nil {
-			return nActivity, util.MakeError(err, "GetActivityFromJson")
-		}
-
-		cc, err := GetToFromJson(respActivity.CcRaw)
-		if err != nil {
-			return nActivity, util.MakeError(err, "GetActivityFromJson")
-		}
-
-		nActivity.AtContext.Context = "https://www.w3.org/ns/activitystreams"
-		nActivity.Id = respActivity.Id
-		nActivity.Type = nType
-		nActivity.Actor = &actor
-		nActivity.Published = respActivity.Published
-		nActivity.Auth = respActivity.Auth
-
-		if len(to) > 0 {
-			nActivity.To = to
-		}
-
-		if len(cc) > 0 {
-			nActivity.Cc = cc
-		}
-
-		nActivity.Name = respActivity.Name
-		nActivity.Object = jObj
-	} else if err != nil {
+	res, err := HasContextFromJson(respActivity.AtContextRaw.Context)
+	if err != nil {
 		return nActivity, util.MakeError(err, "GetActivityFromJson")
 	}
+
+	if !res {
+		return nActivity, util.MakeError(errors.New("missing or invalid ActivityPub @context"), "GetActivityFromJson")
+	}
+
+	if respActivity.Type == "" {
+		return nActivity, util.MakeError(errors.New("missing ActivityPub type"), "GetActivityFromJson")
+	}
+
+	if len(respActivity.ObjectRaw) == 0 || strings.TrimSpace(string(respActivity.ObjectRaw)) == "null" {
+		return nActivity, util.MakeError(errors.New("missing ActivityPub object"), "GetActivityFromJson")
+	}
+
+	var jObj ObjectBase
+
+	if respActivity.Type == "Note" {
+		jObj, err = GetObjectFromJson(ctx.Body())
+		if err != nil {
+			return nActivity, util.MakeError(err, "GetActivityFromJson")
+		}
+
+		nType = "Create"
+	} else {
+		jObj, err = GetObjectFromJson(respActivity.ObjectRaw)
+		if err != nil {
+			return nActivity, util.MakeError(err, "GetActivityFromJson")
+		}
+
+		nType = respActivity.Type
+	}
+
+	actor, err := GetActorFromJson(respActivity.ActorRaw)
+	if err != nil {
+		return nActivity, util.MakeError(err, "GetActivityFromJson")
+	}
+
+	if actor.Id == "" {
+		return nActivity, util.MakeError(errors.New("missing ActivityPub actor"), "GetActivityFromJson")
+	}
+
+	to, err := GetToFromJson(respActivity.ToRaw)
+	if err != nil {
+		return nActivity, util.MakeError(err, "GetActivityFromJson")
+	}
+
+	cc, err := GetToFromJson(respActivity.CcRaw)
+	if err != nil {
+		return nActivity, util.MakeError(err, "GetActivityFromJson")
+	}
+
+	nActivity.AtContext.Context = "https://www.w3.org/ns/activitystreams"
+	nActivity.Id = respActivity.Id
+	nActivity.Type = nType
+	nActivity.Actor = &actor
+	nActivity.Published = respActivity.Published
+	nActivity.Auth = respActivity.Auth
+
+	if len(to) > 0 {
+		nActivity.To = to
+	}
+
+	if len(cc) > 0 {
+		nActivity.Cc = cc
+	}
+
+	nActivity.Name = respActivity.Name
+	nActivity.Object = jObj
 
 	return nActivity, nil
 }
@@ -176,45 +194,47 @@ func GetObjectFromJson(obj []byte) (ObjectBase, error) {
 		return ObjectBase{}, util.MakeError(err, "GetObjectFromJson")
 	}
 
-	if generic != nil {
-		switch generic.(type) {
-		case []interface{}:
-			var lObj ObjectBase
-			var arrContext ObjectArray
+	if generic == nil {
+		return ObjectBase{}, util.MakeError(errors.New("null ActivityPub object"), "GetObjectFromJson")
+	}
 
-			if err := json.Unmarshal(obj, &arrContext.Object); err != nil {
-				return nObj, util.MakeError(err, "GetObjectFromJson")
-			}
+	switch generic.(type) {
+	case []interface{}:
+		var lObj ObjectBase
+		var arrContext ObjectArray
 
-			if len(arrContext.Object) > 0 {
-				lObj = arrContext.Object[0]
-			}
-			nObj = lObj
-			break
-
-		case map[string]interface{}:
-			var arrContext Object
-
-			if err := json.Unmarshal(obj, &arrContext.Object); err != nil {
-				return nObj, util.MakeError(err, "GetObjectFromJson")
-			}
-
-			nObj = *arrContext.Object
-			break
-
-		case string:
-			var lObj ObjectBase
-			var arrContext ObjectString
-
-			if err := json.Unmarshal(obj, &arrContext.Object); err != nil {
-				return nObj, util.MakeError(err, "GetObjectFromJson")
-			}
-
-			lObj.Id = arrContext.Object
-			lObj.Actor = arrContext.Object
-			nObj = lObj
-			break
+		if err := json.Unmarshal(obj, &arrContext.Object); err != nil {
+			return nObj, util.MakeError(err, "GetObjectFromJson")
 		}
+
+		if len(arrContext.Object) > 0 {
+			lObj = arrContext.Object[0]
+		}
+		nObj = lObj
+		break
+
+	case map[string]interface{}:
+		var arrContext Object
+
+		if err := json.Unmarshal(obj, &arrContext.Object); err != nil {
+			return nObj, util.MakeError(err, "GetObjectFromJson")
+		}
+
+		nObj = *arrContext.Object
+		break
+
+	case string:
+		var lObj ObjectBase
+		var arrContext ObjectString
+
+		if err := json.Unmarshal(obj, &arrContext.Object); err != nil {
+			return nObj, util.MakeError(err, "GetObjectFromJson")
+		}
+
+		lObj.Id = arrContext.Object
+		lObj.Actor = arrContext.Object
+		nObj = lObj
+		break
 	}
 
 	return nObj, nil
@@ -374,23 +394,26 @@ func GetActorFromJson(actor []byte) (Actor, error) {
 		return nActor, util.MakeError(err, "GetActorFromJson")
 	}
 
-	if generic != nil {
-		switch generic.(type) {
-		case map[string]interface{}:
-			err = json.Unmarshal(actor, &nActor)
-			break
-
-		case string:
-			var str string
-			err = json.Unmarshal(actor, &str)
-			nActor.Id = str
-			break
-		}
-
-		return nActor, util.MakeError(err, "GetActorFromJson")
+	if generic == nil {
+		return nActor, util.MakeError(errors.New("null ActivityPub actor"), "GetActorFromJson")
 	}
 
-	return nActor, nil
+	switch generic.(type) {
+	case map[string]interface{}:
+		err = json.Unmarshal(actor, &nActor)
+		break
+
+	case string:
+		var str string
+		err = json.Unmarshal(actor, &str)
+		nActor.Id = str
+		break
+
+	default:
+		return nActor, util.MakeError(errors.New("unsupported ActivityPub actor form"), "GetActorFromJson")
+	}
+
+	return nActor, util.MakeError(err, "GetActorFromJson")
 }
 
 func GetActorsFollowPostFromId(actors []string, id string) (Collection, error) {
@@ -448,22 +471,37 @@ func GetToFromJson(to []byte) ([]string, error) {
 		return nil, util.MakeError(err, "GetToFromJson")
 	}
 
-	if generic != nil {
-		var nStr []string
-		switch generic.(type) {
-		case []interface{}:
-			err = json.Unmarshal(to, &nStr)
-			break
-		case string:
-			var str string
-			err = json.Unmarshal(to, &str)
-			nStr = append(nStr, str)
-			break
+	return collectIRIsFromGeneric(generic), nil
+}
+
+func collectIRIsFromGeneric(value interface{}) []string {
+	var out []string
+
+	switch v := value.(type) {
+	case nil:
+		return nil
+	case string:
+		if v != "" {
+			out = append(out, v)
 		}
-		return nStr, util.MakeError(err, "GetToFromJson")
+	case []interface{}:
+		for _, item := range v {
+			out = append(out, collectIRIsFromGeneric(item)...)
+		}
+	case map[string]interface{}:
+		for _, key := range []string{"id", "href", "url"} {
+			if item, ok := v[key]; ok {
+				for _, iri := range collectIRIsFromGeneric(item) {
+					if strings.HasPrefix(iri, "http://") || strings.HasPrefix(iri, "https://") {
+						out = append(out, iri)
+						break
+					}
+				}
+			}
+		}
 	}
 
-	return nil, nil
+	return out
 }
 
 func GetActorAndInstance(path string) (string, string) {
