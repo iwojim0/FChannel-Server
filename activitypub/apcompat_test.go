@@ -488,6 +488,35 @@ func TestRandomActivityIDIsAbsolute(t *testing.T) {
 	}
 }
 
+// TestStandardNoteSubjectDropsName guards snac2 compatibility: a board post
+// subject is carried in ObjectBase.Name (AS2 "name"), which snac2 hides (reads
+// as a Question vote) and Mastodon renders as a spoiler. standardObject must
+// drop the overloaded "name" and render the subject as a visible heading in
+// content, leaving the body intact.
+func TestStandardNoteSubjectDropsName(t *testing.T) {
+	note := ObjectBase{
+		Id:      "http://localhost:8081/fedi/ABC",
+		Type:    "Note",
+		Actor:   "http://localhost:8081/fedi",
+		Name:    "my <b>subject</b>",
+		Content: "hello",
+	}
+
+	doc := standardObject(note)
+
+	if _, ok := doc["name"]; ok {
+		t.Fatalf("standard Note must not carry AS2 name, got %v", doc["name"])
+	}
+
+	content, _ := doc["content"].(string)
+	if !strings.Contains(content, "<strong>my &lt;b&gt;subject&lt;/b&gt;</strong>") {
+		t.Fatalf("subject not rendered as an escaped heading in content: %q", content)
+	}
+	if !strings.Contains(content, "hello") {
+		t.Fatalf("body content lost when adding subject: %q", content)
+	}
+}
+
 func TestCollectionKeepsActorObject(t *testing.T) {
 	doc := []byte(`{"@context":"https://www.w3.org/ns/activitystreams","type":"OrderedCollection","actor":{"type":"Service","id":"http://localhost:8081/fedi","name":"fedi"},"totalItems":1}`)
 

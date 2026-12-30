@@ -517,6 +517,18 @@ func standardObject(obj ObjectBase) map[string]interface{} {
 		m["content"] = mention
 	}
 
+	// The imageboard "subject" line lives in ObjectBase.Name, which marshals as
+	// the AS2 "name" property. snac2 hides any Note that carries a "name"
+	// (it treats it as a Question poll vote), and Mastodon/Akkoma render "name"
+	// as a content-warning spoiler. Neither matches a board thread subject, so
+	// drop the overloaded "name" and render the subject as a visible heading at
+	// the top of the body, which every reader displays.
+	if subject, ok := m["name"].(string); ok && subject != "" {
+		body, _ := m["content"].(string)
+		m["content"] = "<p><strong>" + html.EscapeString(subject) + "</strong></p>" + body
+		delete(m, "name")
+	}
+
 	stripEmptyStandardProps(m)
 	standardizeTagDocuments(m)
 
