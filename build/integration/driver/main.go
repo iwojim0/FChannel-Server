@@ -93,19 +93,20 @@ func main() {
 		}
 
 		// Mirror the live post pipeline (route/util.go): CreateActivity ->
-		// AddFollowersTo -> MakeRequestInbox, so the test exercises the real
-		// delivery path a board post takes to its followers.
-		act, err := note.CreateActivity("Create")
+		// AddFollowersTo -> MakeRequestInboxWithLegacy, so the test exercises
+		// the real delivery path while still checking the stable standard
+		// audience sent to standard peers.
+		stable, err := note.CreateActivity("Create")
 		if err != nil {
 			log.Fatal(err)
 		}
 
-		act, err = act.AddFollowersTo()
+		expanded, err := stable.AddFollowersTo()
 		if err != nil {
 			log.Fatal(err)
 		}
 
-		if err := act.MakeRequestInbox(); err != nil {
+		if err := stable.MakeRequestInboxWithLegacy(expanded); err != nil {
 			log.Fatal(err)
 		}
 
@@ -157,17 +158,17 @@ func main() {
 			log.Fatalf("FAIL: WriteReply: %v", err)
 		}
 
-		act, err := note.CreateActivity("Create")
+		stable, err := note.CreateActivity("Create")
 		if err != nil {
 			log.Fatal(err)
 		}
 
-		act, err = act.AddFollowersTo()
+		expanded, err := stable.AddFollowersTo()
 		if err != nil {
 			log.Fatal(err)
 		}
 
-		if err := act.MakeRequestInbox(); err != nil {
+		if err := stable.MakeRequestInboxWithLegacy(expanded); err != nil {
 			log.Fatal(err)
 		}
 

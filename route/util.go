@@ -220,17 +220,21 @@ func ParseOutboxRequest(ctx *fiber.Ctx, actor activitypub.Actor) error {
 			}
 
 			go func(nObj activitypub.ObjectBase) {
-				activity, err := nObj.CreateActivity("Create")
+				stable, err := nObj.CreateActivity("Create")
 				if err != nil {
 					config.Log.Printf("ParseOutboxRequest Create Activity: %s", err)
+
+					return
 				}
 
-				activity, err = activity.AddFollowersTo()
-				if err != nil {
+				expanded := stable
+				if e, err := stable.AddFollowersTo(); err == nil {
+					expanded = e
+				} else {
 					config.Log.Printf("ParseOutboxRequest Add FollowersTo: %s", err)
 				}
 
-				if err := activity.MakeRequestInbox(); err != nil {
+				if err := stable.MakeRequestInboxWithLegacy(expanded); err != nil {
 					config.Log.Printf("ParseOutboxRequest MakeRequestInbox: %s", err)
 				}
 			}(nObj)

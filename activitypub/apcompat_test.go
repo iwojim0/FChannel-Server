@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/FChannel0/FChannel-Server/config"
+	"github.com/FChannel0/FChannel-Server/util"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -1350,6 +1351,39 @@ func TestStandardNoteDocumentHasTopLevelContext(t *testing.T) {
 	if doc["attributedTo"] != "http://localhost/fedi" {
 		t.Fatalf("anonymous authorship leaked: %+v", doc)
 	}
+
+	if doc["context"] != note.Id {
+		t.Fatalf("note context missing or wrong: %+v", doc["context"])
+	}
+
+	if !valueListIncludes(doc["cc"], note.Actor+"/followers") {
+		t.Fatalf("note cc must include board followers: %+v", doc["cc"])
+	}
+}
+
+func TestEnsureStandardNoteAudienceAddsFollowersToCc(t *testing.T) {
+	note := ObjectBase{
+		Id:    "http://localhost/fedi/post/1",
+		Actor: "http://localhost/fedi",
+		To:    []string{publicAddress},
+	}
+
+	note = ensureStandardNoteAudience(note, false)
+
+	if !util.IsInStringArray(note.Cc, "http://localhost/fedi/followers") {
+		t.Fatalf("public board notes must cc the board followers collection: %+v", note.Cc)
+	}
+}
+
+func TestStandardActorDocumentHidesLegacyServiceType(t *testing.T) {
+	doc := StandardActorDocument(Actor{
+		Id:   "http://localhost/fedi",
+		Type: "Service",
+	})
+
+	if doc["type"] != "Group" {
+		t.Fatalf("legacy FChannel Service boards must federate as Group: %+v", doc["type"])
+	}
 }
 
 func TestStandardActorDocumentHasContextAndGroupType(t *testing.T) {
@@ -1972,6 +2006,11 @@ func valueListIncludes(raw interface{}, want string) bool {
 	return false
 }
 
+func emptyValueList(raw interface{}) bool {
+	values, ok := raw.([]interface{})
+	return ok && len(values) == 0
+}
+
 func contextIncludesTerm(raw interface{}, term string) bool {
 	values, ok := raw.([]interface{})
 	if !ok {
@@ -1987,4 +2026,187 @@ func contextIncludesTerm(raw interface{}, term string) bool {
 	}
 
 	return false
+}
+
+func TestStandardCreateDocumentIncludesTopLevelASContext(t *testing.T) {
+	ctx := "http://localhost/fedi/thread-root"
+	act := Activity{
+		Type:      "Create",
+		Id:        "http://localhost/fedi/activities/create/1",
+		ASContext: ctx,
+		Actor:     &Actor{Id: "http://localhost/fedi", Type: "Group"},
+		Object: ObjectBase{
+			Type:         "Note",
+			Id:           "http://localhost/fedi/post/1",
+			Actor:        "http://localhost/fedi",
+			AttributedTo: "http://localhost/fedi",
+			Context:      ctx,
+		},
+	}
+
+	out, err := marshalActivityFor(act, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var doc map[string]interface{}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	if doc["context"] != ctx {
+		t.Fatalf("Create must carry the AS2 thread context at the top level: %+v", doc["context"])
+	}
+
+	obj, ok := doc["object"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("Create must embed the Note object: %+v", doc["object"])
+	}
+
+	if obj["context"] != ctx {
+		t.Fatalf("embedded Note context must match the Create context: %+v", obj["context"])
+	}
+}
+
+func TestStandardAnnounceHasContextAndCc(t *testing.T) {
+	board := Actor{
+		Id:        "http://localhost:8081/actor/5",
+		Followers: "http://localhost:8081/actor/5/followers",
+	}
+	note := "http://localhost:8081/actor/9/post/57"
+
+	announce := StandardAnnounce(board, note, []string{"https://mitra.example/actors/carol"})
+
+	out, err := marshalActivityFor(announce, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatal(err)
+	}
+
+	if m["context"] != note {
+		t.Fatalf("standard Announce must emit a context: %+v", m["context"])
+	}
+
+	if m["object"] != note {
+		t.Fatalf("standard Announce object IRI lost: %+v", m["object"])
+	}
+
+	cc, ok := m["cc"]
+	if !ok {
+		t.Fatalf("standard Announce must emit cc even when the audience is empty: %+v", m)
+	}
+
+	if !emptyValueList(cc) {
+		t.Fatalf("standard Announce cc must be an empty array when no cc audience is present: %+v", cc)
+	}
+}
+
+func TestStandardOutboxAnnounceHasContextAndCc(t *testing.T) {
+	actor := Actor{
+		Id:        "http://localhost/fedi",
+		Type:      "Group",
+		Outbox:    "http://localhost/fedi/outbox",
+		Followers: "http://localhost/fedi/followers",
+	}
+	note := "http://localhost/fedi/post/1"
+
+	doc := StandardOutboxActivity(actor, note)
+
+	if doc["context"] != note {
+		t.Fatalf("outbox Announce must carry the AS2 context: %+v", doc)
+	}
+
+	cc, ok := doc["cc"]
+	if !ok {
+		t.Fatalf("outbox Announce must emit cc: %+v", doc)
+	}
+
+	if !emptyValueList(cc) {
+		t.Fatalf("outbox Announce cc must be an empty array: %+v", cc)
+	}
+}
+
+func TestStandardFollowAcceptRejectEmitCc(t *testing.T) {
+	for _, activityType := range []string{"Follow", "Accept", "Reject"} {
+		act := Activity{
+			Type: activityType,
+			Id:   "http://localhost/fedi/activities/" + activityType + "/1",
+			Actor: &Actor{
+				Id:   "http://localhost/fedi",
+				Type: "Group",
+			},
+			To: []string{"https://remote.example/users/alice"},
+		}
+
+		out, err := marshalActivityFor(act, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var doc map[string]interface{}
+		if err := json.Unmarshal(out, &doc); err != nil {
+			t.Fatal(err)
+		}
+
+		cc, ok := doc["cc"]
+		if !ok {
+			t.Fatalf("%s must emit cc even when no cc audience is present: %+v", activityType, doc)
+		}
+
+		if !emptyValueList(cc) {
+			t.Fatalf("%s cc must be an empty array: %+v", activityType, cc)
+		}
+	}
+}
+
+func TestStandardActorUpdateHidesLegacyServiceType(t *testing.T) {
+	actor := Actor{
+		Type:              "Service",
+		Id:                "http://localhost/fedi",
+		Name:              "legacy board",
+		PreferredUsername: "legacy",
+		Inbox:             "http://localhost/fedi/inbox",
+		Outbox:            "http://localhost/fedi/outbox",
+		Followers:         "http://localhost/fedi/followers",
+		Following:         "http://localhost/fedi/following",
+	}
+	actor.PublicKey = PublicKeyPem{
+		Id:           actor.Id + "#main-key",
+		Owner:        actor.Id,
+		PublicKeyPem: "-----BEGIN PUBLIC KEY-----",
+	}
+
+	act := Activity{
+		Type:  "Update",
+		Id:    "http://localhost/fedi/activities/update/1",
+		Actor: &actor,
+		Object: ObjectBase{
+			Type:  actor.Type,
+			Id:    actor.Id,
+			Name:  actor.Name,
+		},
+	}
+
+	out, err := marshalActivityFor(act, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var doc map[string]interface{}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	obj, ok := doc["object"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("actor Update object must be an actor document, got %T", doc["object"])
+	}
+
+	if obj["type"] != "Group" {
+		t.Fatalf("legacy Service actor Update must federate as Group: %+v", obj)
+	}
 }

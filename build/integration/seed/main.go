@@ -30,7 +30,7 @@ func main() {
 	id := config.Domain + "/" + *board
 
 	actor := activitypub.Actor{
-		Type:              "Service",
+		Type:              "Group",
 		Id:                id,
 		Name:              *board,
 		PreferredUsername: *board,

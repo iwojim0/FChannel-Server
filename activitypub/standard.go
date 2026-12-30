@@ -60,13 +60,19 @@ func IsNonActorAddress(id string) bool {
 // legacy id-less thread-collection wrapper fails their fetch verification
 // as "invalid URL". Locked posts stay unlisted (no public address).
 func StandardNoteDocument(obj ObjectBase) map[string]interface{} {
+	locked := false
+
 	if config.DB != nil {
-		if locked, _ := obj.IsLocked(); !locked && !util.IsInStringArray(obj.To, publicAddress) {
-			obj.To = append([]string{publicAddress}, obj.To...)
-		}
-	} else if !util.IsInStringArray(obj.To, publicAddress) {
+		locked, _ = obj.IsLocked()
+	}
+
+	obj = ensureStandardNoteContext(obj)
+
+	if !locked && !util.IsInStringArray(obj.To, publicAddress) {
 		obj.To = append([]string{publicAddress}, obj.To...)
 	}
+
+	obj = ensureStandardNoteAudience(obj, locked)
 
 	m := standardObject(obj)
 	m["@context"] = standardContext()
@@ -92,10 +98,7 @@ func StandardTombstoneDocument(obj ObjectBase) map[string]interface{} {
 }
 
 func StandardActorDocument(actor Actor) map[string]interface{} {
-	actorType := actor.Type
-	if actorType == "" {
-		actorType = "Group"
-	}
+	actorType := standardActorType(actor.Type)
 
 	doc := map[string]interface{}{
 		"@context": standardContext(),
@@ -149,13 +152,39 @@ func StandardActorDocument(actor Actor) map[string]interface{} {
 		}
 	}
 
-	if actor.Endpoints != nil && actor.Endpoints.SharedInbox != "" {
+	if sharedInbox := standardSharedInbox(actor); sharedInbox != "" {
 		doc["endpoints"] = map[string]interface{}{
-			"sharedInbox": actor.Endpoints.SharedInbox,
+			"sharedInbox": sharedInbox,
 		}
 	}
 
 	return doc
+}
+
+// standardActorType maps FChannel's legacy Service boards to the FEP-1b12
+// group vocabulary used by Mastodon/Pleroma clients.
+func standardActorType(actorType string) string {
+	switch actorType {
+	case "", "Service":
+		return "Group"
+	default:
+		return actorType
+	}
+}
+
+// standardSharedInbox advertises FChannel's instance-wide inbox for local
+// actors, allowing Mastodon/Pleroma peers to deliver group followers without
+// expanding every board actor's individual inbox.
+func standardSharedInbox(actor Actor) string {
+	if actor.Endpoints != nil && actor.Endpoints.SharedInbox != "" {
+		return actor.Endpoints.SharedInbox
+	}
+
+	if config.Domain != "" && strings.HasPrefix(actor.Id, config.Domain) {
+		return config.Domain + "/inbox"
+	}
+
+	return ""
 }
 
 // LooksStandardActivity reports whether a raw incoming activity document
@@ -317,6 +346,11 @@ func standardDocument(activity Activity) map[string]interface{} {
 
 	if len(activity.Cc) > 0 {
 		doc["cc"] = activity.Cc
+	} else {
+		switch activity.Type {
+		case "Announce", "Follow", "Accept", "Reject":
+			doc["cc"] = []interface{}{}
+		}
 	}
 
 	if len(activity.Target) > 0 {
@@ -329,6 +363,10 @@ func standardDocument(activity Activity) map[string]interface{} {
 
 	if activity.Summary != "" {
 		doc["summary"] = activity.Summary
+	}
+
+	if activity.ASContext != "" {
+		doc["context"] = activity.ASContext
 	}
 
 	switch activity.Type {
@@ -365,6 +403,62 @@ func standardDocument(activity Activity) map[string]interface{} {
 	return doc
 }
 
+// standardActorFollowers returns the audience collection for an actor, using
+// the historical FChannel "<actor>/followers" convention when the DB row lacks
+// the field.
+func standardActorFollowers(actor Actor) string {
+	if actor.Followers != "" {
+		return actor.Followers
+	}
+
+	if actor.Id != "" {
+		return actor.Id + "/followers"
+	}
+
+	return ""
+}
+
+// ensureStandardNoteContext gives notes the AS2 thread identifier expected by
+// Mastodon/Pleroma importers. Unknown reply chains fall back to the note IRI;
+// fetchers can still repair the thread through inReplyTo.
+func ensureStandardNoteContext(obj ObjectBase) ObjectBase {
+	if obj.Context != "" {
+		return obj
+	}
+
+	if obj.Id == "" {
+		return obj
+	}
+
+	root := obj.Id
+
+	if config.DB != nil {
+		if threadRoot := obj.GetThreadRoot(); threadRoot != "" {
+			root = threadRoot
+		}
+	}
+
+	obj.Context = root
+
+	return obj
+}
+
+// ensureStandardNoteAudience publishes the board follower collection on the
+// object, which Mastodon/Pleroma use as the home-timeline audience.
+func ensureStandardNoteAudience(obj ObjectBase, locked bool) ObjectBase {
+	if obj.Actor == "" || locked {
+		return obj
+	}
+
+	followers := obj.Actor + "/followers"
+
+	if !util.IsInStringArray(obj.Cc, followers) {
+		obj.Cc = append(obj.Cc, followers)
+	}
+
+	return obj
+}
+
 // standardObject serializes an object for standard-format delivery. Anonymous
 // board poster names are normalized to the board actor; real remote actors stay
 // in attributedTo. Private fields (bcc/bto/alias/tripcode) are never emitted.
@@ -389,6 +483,10 @@ func standardObject(obj ObjectBase) map[string]interface{} {
 		}
 
 		m["audience"] = obj.Actor
+	}
+
+	if obj.Context != "" {
+		m["context"] = obj.Context
 	}
 
 	// "actor" is an activity property in AS2, not a note property. A Note
@@ -643,6 +741,8 @@ func StandardAnnounce(actor Actor, noteID string, recipients []string) Activity 
 	note.Type = ""
 	note.Id = noteID
 	announce.Object = note
+	announce.ASContext = standardAnnounceContext(noteID)
+	announce.Cc = []string{}
 
 	to := []string{}
 	if actor.Followers != "" {
@@ -660,6 +760,25 @@ func StandardAnnounce(actor Actor, noteID string, recipients []string) Activity 
 	return announce
 }
 
+// standardAnnounceContext gives Announce the same AS2 thread root that Akkoma
+// copies from the announced object. The IRI fallback is intentional: remote note
+// contexts are repaired by fetching the object, while local cached posts keep
+// the thread topology they were stored with.
+func standardAnnounceContext(noteID string) string {
+	if noteID == "" {
+		return ""
+	}
+
+	if config.DB != nil {
+		note := ObjectBase{Id: noteID}
+		if root := note.GetThreadRoot(); root != "" {
+			return root
+		}
+	}
+
+	return noteID
+}
+
 func StandardOutboxActivity(actor Actor, noteID string) map[string]interface{} {
 	activity := StandardAnnounce(actor, noteID, nil)
 
@@ -671,8 +790,18 @@ func StandardOutboxActivity(actor Actor, noteID string) map[string]interface{} {
 		"object":   noteID,
 	}
 
+	if activity.ASContext != "" {
+		doc["context"] = activity.ASContext
+	}
+
 	if len(activity.To) > 0 {
 		doc["to"] = activity.To
+	}
+
+	if len(activity.Cc) > 0 {
+		doc["cc"] = activity.Cc
+	} else {
+		doc["cc"] = []interface{}{}
 	}
 
 	if len(activity.Target) > 0 {

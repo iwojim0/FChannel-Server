@@ -103,6 +103,7 @@ type Activity struct {
 	AtContext
 	Type      string     `json:"type,omitempty"`
 	Id        string     `json:"id,omitempty"`
+	ASContext string     `json:"-"`
 	Actor     *Actor     `json:"actor,omitempty"`
 	Name      string     `json:"name,omitempty"`
 	Summary   string     `json:"summary,omitempty"`
@@ -126,6 +127,7 @@ type ObjectBase struct {
 	TripCode     string            `json:"tripcode,omitempty"`
 	Actor        string            `json:"actor,omitempty"`
 	Audience     string            `json:"audience,omitempty"`
+	Context      string            `json:"-"`
 	ContentHTML  template.HTML     `json:"contenthtml,omitempty"`
 	Content      string            `json:"content,omitempty"`
 	EndTime      string            `json:"endTime,omitempty"`

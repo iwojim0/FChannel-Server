@@ -490,22 +490,54 @@ func (activity Activity) SetActorFollowing() (Activity, error) {
 }
 
 func (activity Activity) MakeRequestInbox() error {
-	if activity.Actor != nil && activity.Actor.PublicKey.Id == "" && activity.Actor.Id != "" {
-		if nActor, err := GetActorFromDB(activity.Actor.Id); err == nil && nActor.PublicKey.Id != "" {
-			activity.Actor = &nActor
+	return activity.makeRequestInbox(activity)
+}
+
+// MakeRequestInboxWithLegacy sends a stable AS2 audience to standard peers,
+// while legacy FChannel peers keep receiving the historical expanded wire
+// format. Delivery recipients are taken from expandedActivity, so followers are
+// still reached even when the serialized standard document keeps only the
+// audience collections required by AS2/FEP-1b12.
+func (activity Activity) MakeRequestInboxWithLegacy(expandedActivity Activity) error {
+	if expandedActivity.Type == "" {
+		expandedActivity = activity
+	}
+
+	return activity.makeRequestInbox(expandedActivity)
+}
+
+func (activity Activity) makeRequestInbox(recipientActivity Activity) error {
+	if activity.Actor == nil || activity.Actor.Id == "" {
+		return util.MakeError(errors.New("missing actor"), "MakeRequestInbox")
+	}
+
+	keyActor := activity
+	if keyActor.Actor.PublicKey.Id == "" {
+		if nActor, err := GetActorFromDB(keyActor.Actor.Id); err == nil && nActor.PublicKey.Id != "" {
+			keyActor.Actor = &nActor
 		}
 	}
 
-	recipients := make([]string, 0, len(activity.To)+len(activity.Cc))
+	standardPayload := activity
+	legacyPayload := recipientActivity
+	if legacyPayload.Type == "" {
+		legacyPayload = activity
+	}
 
-	for _, list := range [][]string{activity.To, activity.Cc} {
+	standardPayload.Actor = keyActor.Actor
+	legacyPayload.Actor = keyActor.Actor
+
+	recipients := make([]string, 0, len(recipientActivity.To)+len(recipientActivity.Cc))
+
+	for _, list := range [][]string{recipientActivity.To, recipientActivity.Cc} {
 		for _, e := range list {
-			if e == activity.Actor.Id {
+			if e == keyActor.Actor.Id {
 				continue
 			}
 
 			// Public addresses and collection IRIs are not deliverable
-			// endpoints; followers are expanded individually upstream.
+			// endpoints; followers are expanded by the caller or by
+			// AddFollowersTo before this helper is used.
 			if IsNonActorAddress(e) {
 				continue
 			}
@@ -535,8 +567,13 @@ func (activity Activity) MakeRequestInbox() error {
 		name, instance := GetActorAndInstance(inbox)
 
 		if name != "overboard" {
-			go func(target string, inbox string, activity Activity) {
+			go func(target string, inbox string, standardPayload Activity, legacyPayload Activity, signer Actor) {
 				standard := UseStandardFormat(target)
+
+				payload := standardPayload
+				if !standard {
+					payload = legacyPayload
+				}
 
 				const maxAttempts = 5
 
@@ -547,7 +584,7 @@ func (activity Activity) MakeRequestInbox() error {
 						time.Sleep(time.Duration(try) * time.Minute)
 					}
 
-					j, err := marshalActivityFor(activity, standard)
+					j, err := marshalActivityFor(payload, standard)
 					if err != nil {
 						config.Log.Printf("deliver %s: cannot serialize activity, giving up: %v", inbox, err)
 						return
@@ -565,7 +602,7 @@ func (activity Activity) MakeRequestInbox() error {
 					re := regexp.MustCompile("https?://(www.)?")
 					path = re.ReplaceAllString(path, "")
 					sig := fmt.Sprintf("(request-target): %s %s\nhost: %s\ndate: %s\ndigest: %s", "post", path, instance, date, digest)
-					encSig, err := activity.Actor.ActivitySign(sig)
+					encSig, err := signer.ActivitySign(sig)
 
 					if err != nil {
 						config.Log.Printf("deliver %s: signing failed, giving up: %v", inbox, err)
@@ -573,10 +610,10 @@ func (activity Activity) MakeRequestInbox() error {
 					}
 
 					if config.ApDebug {
-						config.Log.Printf("APDEBUG signing for %s keyId=%q base=%q", inbox, activity.Actor.PublicKey.Id, sig)
+						config.Log.Printf("APDEBUG signing for %s keyId=%q base=%q", inbox, signer.PublicKey.Id, sig)
 					}
 
-					signature := fmt.Sprintf("keyId=\"%s\",headers=\"(request-target) host date digest\",signature=\"%s\"", activity.Actor.PublicKey.Id, encSig)
+					signature := fmt.Sprintf("keyId=\"%s\",headers=\"(request-target) host date digest\",signature=\"%s\"", signer.PublicKey.Id, encSig)
 
 					req.Header.Set("User-Agent", "FChannel/"+config.InstanceName)
 					req.Header.Set("Content-Type", config.ActivityStreams)
@@ -615,7 +652,7 @@ func (activity Activity) MakeRequestInbox() error {
 
 				config.Log.Printf("deliver %s: exhausted %d attempts", inbox, maxAttempts)
 
-			}(e, inbox, activity)
+			}(e, inbox, standardPayload, legacyPayload, *keyActor.Actor)
 		}
 
 		time.Sleep(150 * time.Millisecond)

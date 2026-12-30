@@ -69,9 +69,12 @@ func (obj ObjectBase) CreateActivity(activityType string) (Activity, error) {
 		return newActivity, util.MakeError(err, "CreateActivity")
 	}
 
+	obj = ensureStandardNoteContext(obj)
+
 	newActivity.AtContext.Context = "https://www.w3.org/ns/activitystreams"
 	newActivity.Type = activityType
 	newActivity.Id = RandomActivityID(obj.Actor)
+	newActivity.ASContext = obj.Context
 	newActivity.Published = obj.Published
 	newActivity.Actor = &actor
 	newActivity.Object = obj
@@ -100,6 +103,16 @@ func (obj ObjectBase) CreateActivity(activityType string) (Activity, error) {
 
 			if !util.IsInStringArray(newActivity.To, publicAddress) {
 				newActivity.To = append([]string{publicAddress}, newActivity.To...)
+			}
+
+			if followers := standardActorFollowers(actor); followers != "" {
+				if !util.IsInStringArray(newActivity.Object.Cc, followers) {
+					newActivity.Object.Cc = append(newActivity.Object.Cc, followers)
+				}
+
+				if !util.IsInStringArray(newActivity.Cc, followers) {
+					newActivity.Cc = append(newActivity.Cc, followers)
+				}
 			}
 		}
 	}
