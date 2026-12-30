@@ -1,6 +1,7 @@
 package activitypub
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/FChannel0/FChannel-Server/util"
@@ -96,5 +97,38 @@ func TestEscapedTextSurvivesTheDatabase(t *testing.T) {
 
 	if restored := StandardTextToHTML(util.EscapeString(text)); restored != "<p>"+stored+"</p>" {
 		t.Fatalf("got %q", restored)
+	}
+}
+
+// Inbound HTML must never carry executable markup or a scriptable URL into the
+// text the board stores: a peer could otherwise smuggle a payload that survives
+// to a template that re-wraps it. Every dangerous construct has to come out as
+// inert plain text.
+func TestStandardContentToTextNeutralizesXSS(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"script removed with its payload", `<p>hi</p><script>alert(1)</script>`, "hi"},
+		{"style removed", `<p>a</p><style>body{background:url(javascript:1)}</style>`, "a"},
+		{"svg wrapper and inner script removed", `<svg><script>alert(1)</script></svg>ok`, "ok"},
+		{"iframe removed", `<iframe src="http://evil.example"></iframe>text`, "text"},
+		{"form removed with its fields", `x<form><input name="a"></form>`, "x"},
+		{"javascript href keeps the label only", `<a href="javascript:alert(1)">click</a>`, "click"},
+		{"javascript href with no label yields nothing", `<a href="javascript:alert(1)"></a>`, ""},
+		{"data uri href is dropped", `<a href="data:text/html;base64,PHNjcmlwdD4=">x</a>`, "x"},
+		{"vbscript href is dropped", `<a href="vbscript:msgbox">x</a>`, "x"},
+	} {
+		got := StandardContentToText(tc.input)
+		if got != tc.want {
+			t.Fatalf("%s:\n got: %q\nwant: %q", tc.name, got, tc.want)
+		}
+
+		for _, marker := range []string{"<", ">", "javascript:", "vbscript:", "data:", "<script"} {
+			if strings.Contains(got, marker) {
+				t.Fatalf("%s: result still carries %q: %q", tc.name, marker, got)
+			}
+		}
 	}
 }

@@ -83,6 +83,11 @@ func (activity Activity) ProcessInboxAnnounce() error {
 		return util.MakeError(err, "ProcessInboxAnnounce")
 	}
 
+	// The announced note carries the peer's HTML; the board stores and renders
+	// plain text, so reduce it here or the markup is persisted verbatim (and
+	// re-sent onward when the board relays the Announce).
+	note.Content = StandardContentToText(note.Content)
+
 	for _, e := range append(append([]string{}, activity.To...), activity.Cc...) {
 		board, err := GetActorFromDB(e)
 		if err != nil || board.Id == "" || board.Name == "overboard" {
@@ -153,6 +158,11 @@ func (activity Activity) ProcessInboxUpdate() error {
 		}
 
 		obj.Actor = e
+
+		// A peer's Update carries HTML content; refresh the cache from the same
+		// plain-text form the board stores on Create, so an update cannot smuggle
+		// markup back into an already-clean cached note.
+		obj.Content = StandardContentToText(obj.Content)
 
 		if err := obj.RefreshCache(); err != nil {
 			config.Log.Printf("failed to refresh cached object %s: %v", obj.Id, err)
