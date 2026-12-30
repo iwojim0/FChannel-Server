@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/ioutil"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -343,7 +342,18 @@ func GetActorCollectionReq(collection string) (Collection, error) {
 
 	defer resp.Body.Close()
 	if resp.StatusCode == 200 {
-		body, _ := ioutil.ReadAll(resp.Body)
+		body, err := readHardenedAPBody(resp)
+		if err != nil {
+			return nCollection, util.MakeError(err, "GetActorCollectionReq")
+		}
+
+		if err := verifyHardenedAPContentType(resp); err != nil {
+			return nCollection, util.MakeError(err, "GetActorCollectionReq")
+		}
+
+		if err := verifyFetchedAPID(body, resp.Request.URL.String()); err != nil {
+			return nCollection, util.MakeError(err, "GetActorCollectionReq")
+		}
 
 		if err := json.Unmarshal(body, &nCollection); err != nil {
 			return nCollection, util.MakeError(err, "GetActorCollectionReq")

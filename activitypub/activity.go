@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/ioutil"
 	"net/http"
 	"regexp"
 	"strings"
@@ -198,7 +197,18 @@ func (activity Activity) CheckValid() (Collection, bool, error) {
 	}
 	defer resp.Body.Close()
 
-	body, _ := ioutil.ReadAll(resp.Body)
+	body, err := readHardenedAPBody(resp)
+	if err != nil {
+		return respCollection, false, util.MakeError(err, "CheckValid")
+	}
+
+	if err := verifyHardenedAPContentType(resp); err != nil {
+		return respCollection, false, util.MakeError(err, "CheckValid")
+	}
+
+	if err := verifyFetchedAPID(body, resp.Request.URL.String()); err != nil {
+		return respCollection, false, nil
+	}
 
 	if err := json.Unmarshal(body, &respCollection); err != nil {
 		return respCollection, false, util.MakeError(err, "CheckValid")
@@ -239,16 +249,27 @@ func (activity Activity) GetCollection() (Collection, error) {
 	if err != nil {
 		return nColl, util.MakeError(err, "GetCollection")
 	}
+	defer resp.Body.Close()
 
 	if resp.StatusCode == 200 {
-		defer resp.Body.Close()
-		body, _ := ioutil.ReadAll(resp.Body)
+		body, err := readHardenedAPBody(resp)
+		if err != nil {
+			return nColl, util.MakeError(err, "GetCollection")
+		}
+
+		if err := verifyHardenedAPContentType(resp); err != nil {
+			return nColl, util.MakeError(err, "GetCollection")
+		}
 
 		if config.ApDebug {
 			config.Log.Printf("APDEBUG getcollection %s -> 200, %d bytes", activity.Id, len(body))
 		}
 
 		if len(body) > 0 {
+			if err := verifyFetchedAPID(body, resp.Request.URL.String()); err != nil {
+				return nColl, util.MakeError(err, "GetCollection")
+			}
+
 			if err := json.Unmarshal(body, &nColl); err != nil {
 				return nColl, util.MakeError(err, "GetCollection")
 			}

@@ -3,7 +3,6 @@ package activitypub
 import (
 	"encoding/json"
 	"errors"
-	"io/ioutil"
 	"net/http"
 	"regexp"
 	"strings"
@@ -247,8 +246,12 @@ func fetchJSON(url string) ([]byte, error) {
 		return nil, util.MakeError(errors.New("unexpected status "+resp.Status), "fetchJSON")
 	}
 
-	body, err := ioutil.ReadAll(resp.Body)
+	body, err := readHardenedAPBody(resp)
 	if err != nil {
+		return nil, util.MakeError(err, "fetchJSON")
+	}
+
+	if err := verifyHardenedAPContentType(resp); err != nil {
 		return nil, util.MakeError(err, "fetchJSON")
 	}
 

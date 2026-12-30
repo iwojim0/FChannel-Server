@@ -13,7 +13,7 @@
 # GET of the post's object IRI returns a document whose top-level id matches
 # (the apx fetch check Mitra runs on inbound threads).
 pkill -f mitrafake-bin 2>/dev/null; sleep 1
-cd /tmp/fchan-a && ./build/integration/seed-bin -board fedi -captcha 2>&1 | tail -1
+cd /tmp/fchan-a && env AP_ALLOW_PRIVATE=true ./build/integration/seed-bin -board fedi -captcha 2>&1 | tail -1
 
 # A board only answers a form post after the captcha check passes. Seed the
 # requirement in again so a rerun of this script (board already present) gets it

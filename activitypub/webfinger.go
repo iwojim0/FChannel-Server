@@ -3,7 +3,6 @@ package activitypub
 import (
 	"encoding/json"
 	"errors"
-	"io/ioutil"
 	"net/http"
 	"net/url"
 	"strings"
@@ -52,7 +51,23 @@ func GetActor(id string) (Actor, error) {
 	}
 
 	defer resp.Body.Close()
-	body, _ := ioutil.ReadAll(resp.Body)
+
+	if resp.StatusCode != 200 {
+		return respActor, util.MakeError(errors.New("unexpected status "+resp.Status), "GetActor")
+	}
+
+	body, err := readHardenedAPBody(resp)
+	if err != nil {
+		return respActor, util.MakeError(err, "GetActor")
+	}
+
+	if err := verifyHardenedAPContentType(resp); err != nil {
+		return respActor, util.MakeError(err, "GetActor")
+	}
+
+	if err := verifyFetchedAPID(body, resp.Request.URL.String()); err != nil {
+		return respActor, util.MakeError(err, "GetActor")
+	}
 
 	if err := json.Unmarshal(body, &respActor); err != nil {
 		return respActor, util.MakeError(err, "GetActor")
@@ -160,9 +175,13 @@ func FingerActor(path string) (Actor, error) {
 	if resp != nil && resp.StatusCode == 200 {
 		defer resp.Body.Close()
 
-		body, err := ioutil.ReadAll(resp.Body)
+		body, err := readHardenedAPBody(resp)
 		if err != nil {
 			return nActor, util.MakeError(err, "FingerActor read resp")
+		}
+
+		if err := verifyFetchedAPID(body, resp.Request.URL.String()); err != nil {
+			return nActor, util.MakeError(err, "FingerActor actor id")
 		}
 
 		if err := json.Unmarshal(body, &nActor); err != nil {
@@ -213,7 +232,12 @@ func FingerRequest(actor string, instance string) (*http.Response, error) {
 
 	var finger Webfinger
 
-	body, err := ioutil.ReadAll(resp.Body)
+	if err := verifyHardenedAPContentType(resp); err != nil {
+		resp.Body.Close()
+		return nil, util.MakeError(err, "FingerRequest")
+	}
+
+	body, err := readHardenedAPBody(resp)
 	resp.Body.Close()
 
 	if err != nil {
@@ -251,6 +275,11 @@ func FingerRequest(actor string, instance string) (*http.Response, error) {
 	resp, err = DoSignedAPGet(req)
 	if err != nil {
 		return resp, util.MakeError(err, "FingerRequest")
+	}
+
+	if err := verifyHardenedAPContentType(resp); err != nil {
+		resp.Body.Close()
+		return nil, util.MakeError(err, "FingerRequest")
 	}
 
 	return resp, nil

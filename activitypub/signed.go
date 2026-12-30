@@ -21,18 +21,52 @@ func DoSignedAPGetWith(req *http.Request, preferred *Actor) (*http.Response, err
 		return nil, errors.New("nil request")
 	}
 
+	if err := validateOutboundAPRequest(req); err != nil {
+		return nil, util.MakeError(err, "DoSignedAPGetWith")
+	}
+
 	signer := signingActorFor(preferred)
 	if signer.Id == "" || signer.PublicKey.Id == "" {
-		return util.RouteProxy(req)
+		return doHardenedAPGet(req, nil)
 	}
 
-	if err := signAPGetRequest(req, signer); err != nil {
-		return util.RouteProxy(req)
-	}
-
-	return util.RouteProxyWithResign(req, func(next *http.Request) error {
+	resp, err := doHardenedAPGet(req, func(next *http.Request) error {
 		return signAPGetRequest(next, signer)
 	})
+	if err == nil {
+		return resp, nil
+	}
+
+	if isRequestSignatureError(err) {
+		if signer.Id == signedGetActorCache.Id {
+			signedGetActorCache = Actor{}
+		}
+
+		req.Header.Del("Authorization")
+		req.Header.Del("Signature")
+
+		return doHardenedAPGet(req, nil)
+	}
+
+	return resp, err
+}
+
+func doHardenedAPGet(req *http.Request, resign func(*http.Request) error) (*http.Response, error) {
+	if err := validateOutboundAPRequest(req); err != nil {
+		return nil, util.MakeError(err, "doHardenedAPGet")
+	}
+
+	if resign != nil {
+		if err := resign(req); err != nil {
+			return nil, err
+		}
+	}
+
+	return hardenedAPClient(req, resign).Do(req)
+}
+
+func isRequestSignatureError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "signAPGetRequest")
 }
 
 func signingActorFor(preferred *Actor) Actor {

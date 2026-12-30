@@ -3,7 +3,6 @@ package activitypub
 import (
 	"encoding/json"
 	"errors"
-	"io/ioutil"
 	"net/http"
 
 	"github.com/FChannel0/FChannel-Server/config"
@@ -303,8 +302,16 @@ func FetchObject(id string) (ObjectBase, error) {
 		return nObj, util.MakeError(errors.New("unexpected status "+resp.Status), "FetchObject")
 	}
 
-	body, err := ioutil.ReadAll(resp.Body)
+	body, err := readHardenedAPBody(resp)
 	if err != nil {
+		return nObj, util.MakeError(err, "FetchObject")
+	}
+
+	if err := verifyHardenedAPContentType(resp); err != nil {
+		return nObj, util.MakeError(err, "FetchObject")
+	}
+
+	if err := verifyFetchedAPID(body, resp.Request.URL.String()); err != nil {
 		return nObj, util.MakeError(err, "FetchObject")
 	}
 

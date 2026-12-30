@@ -2,13 +2,15 @@ package activitypub
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/FChannel0/FChannel-Server/util"
+	"github.com/FChannel0/FChannel-Server/config"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -836,6 +838,10 @@ func TestIncomingMitraAttachmentParsesToHref(t *testing.T) {
 func TestCheckValidAcceptsStandardNoteDocument(t *testing.T) {
 	// The self IRI is derived from the request so the document can declare the
 	// exact id the caller asked for, like Mastodon and Mitra do.
+	originalAllowPrivate := config.APAllowPrivate
+	config.APAllowPrivate = true
+	defer func() { config.APAllowPrivate = originalAllowPrivate }()
+
 	documents := map[string]func(iri string) string{
 		"/note": func(iri string) string {
 			return `{"@context":["https://www.w3.org/ns/activitystreams","https://w3id.org/security/v1"],"type":"Note","id":"` + iri + `","content":"hi"}`
@@ -1279,19 +1285,16 @@ func TestSignedGETRedirectResigns(t *testing.T) {
 		PublicKey: PublicKeyPem{Id: "http://localhost/fedi#main-key"},
 	}
 
-	err = signAPGetRequestWith(req, signer, func(sig string) (string, error) {
-		if strings.Contains(sig, " /redirect ") {
-			return "initial", nil
-		}
+	originalAllowPrivate := config.APAllowPrivate
+	config.APAllowPrivate = true
+	defer func() { config.APAllowPrivate = originalAllowPrivate }()
 
-		return "resigned", nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	resp, err := util.RouteProxyWithResign(req, func(next *http.Request) error {
+	resp, err := doHardenedAPGet(req, func(next *http.Request) error {
 		return signAPGetRequestWith(next, signer, func(sig string) (string, error) {
+			if strings.Contains(sig, " /redirect ") {
+				return "initial", nil
+			}
+
 			return "resigned", nil
 		})
 	})
@@ -1306,6 +1309,64 @@ func TestSignedGETRedirectResigns(t *testing.T) {
 
 	if len(signedTargets) != 1 || signedTargets[0] != "keyId=\"http://localhost/fedi#main-key\",headers=\"(request-target) host date\",signature=\"resigned\"" {
 		t.Fatalf("redirect request was not re-signed: %+v", signedTargets)
+	}
+}
+
+func TestHardenedAPURLBlocksPrivateTargets(t *testing.T) {
+	originalAllowPrivate := config.APAllowPrivate
+	config.APAllowPrivate = false
+	defer func() { config.APAllowPrivate = originalAllowPrivate }()
+
+	for _, raw := range []string{
+		"file:///etc/passwd",
+		"http://localhost/fedi",
+		"http://127.0.0.1/fedi",
+		"http://10.0.0.5/fedi",
+		"http://169.254.169.254/fedi",
+		"http://[::1]/fedi",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := validateOutboundAPURL(u); err == nil {
+			t.Fatalf("unsafe AP URL was allowed: %s", raw)
+		}
+	}
+
+	u, err := url.Parse("https://remote.example/actors/alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := validateOutboundAPURL(u); err != nil {
+		t.Fatalf("public AP URL blocked: %v", err)
+	}
+}
+
+func TestReadHardenedAPBodyRejectsOversizedResponses(t *testing.T) {
+	originalLimit := config.APMaxFetchBytes
+	config.APMaxFetchBytes = 4
+	defer func() { config.APMaxFetchBytes = originalLimit }()
+
+	resp := &http.Response{Header: make(http.Header), Body: io.NopCloser(strings.NewReader("12345"))}
+	if _, err := readHardenedAPBody(resp); err == nil {
+		t.Fatal("oversized AP response was accepted")
+	}
+}
+
+func TestVerifyFetchedAPID(t *testing.T) {
+	if err := verifyFetchedAPID([]byte(`{"id":"https://remote.example/actors/alice/"}`), "http://remote.example/actors/alice"); err != nil {
+		t.Fatalf("equivalent AP document id was rejected: %v", err)
+	}
+
+	if err := verifyFetchedAPID([]byte(`{"id":"http://localhost/fedi"}`), "http://127.0.0.1/fedi"); err != nil {
+		t.Fatalf("loopback alias was rejected: %v", err)
+	}
+
+	if err := verifyFetchedAPID([]byte(`{"id":"http://other.example/fedi"}`), "http://remote.example/fedi"); err == nil {
+		t.Fatal("mismatched AP document id was accepted")
 	}
 }
 

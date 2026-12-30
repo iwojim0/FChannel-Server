@@ -47,6 +47,27 @@ var ApStandard = !strings.EqualFold(GetConfigValue("apstandardformat", ""), "fal
 // ApDebug logs detailed ActivityPub inbox/verification diagnostics.
 var ApDebug = strings.EqualFold(GetConfigValue("apdebug", ""), "true")
 
+// APAllowPrivate permits outbound ActivityPub fetches to loopback, private and
+// link-local addresses. Production deployments should leave this disabled;
+// local integration oneboxes need it to federate with the test peer.
+var APAllowPrivate = strings.EqualFold(GetConfigValue("apallowprivate", ""), "true") || strings.EqualFold(os.Getenv("AP_ALLOW_PRIVATE"), "true")
+
+// APMaxFetchBytes caps the ActivityPub JSON document read from a remote HTTP
+// response before the payload is parsed.
+var APMaxFetchBytes = func() int64 {
+	value := GetConfigValue("apmaxfetchsize", "2097152")
+	if env := os.Getenv("AP_MAX_FETCH_SIZE"); env != "" {
+		value = env
+	}
+
+	size, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || size <= 0 {
+		return 2 << 20
+	}
+
+	return size
+}()
+
 // TODO: this is bad but I don't feel like doing a new config system yet, and I can't into computers
 var MaxAttachmentSize, _ = strconv.Atoi(GetConfigValue("maxattachsize", "7340032"))
 var MaxMindDB = GetConfigValue("maxminddb", "")

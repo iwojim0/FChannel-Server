@@ -56,6 +56,7 @@ dbpass:test
 dbname:fchan
 apstandardformat:$apstd
 apdebug:true
+apallowprivate:true
 EOF
   mkdir -p /tmp/$name/pem/board /tmp/$name/media
 }
@@ -69,8 +70,8 @@ if [ -n "$APSTD_PEER" ]; then
   psql -q -h localhost -p 5433 -U postgres -d fchan -c "insert into peer(instance,software,checked) values('$APSTD_PEER','standard',NOW()) on conflict (instance) do update set software='standard', checked=NOW()"
 fi
 
-(cd /tmp/fchan-a && setsid env APDEBUG=1 ./fchan-test > /tmp/fchan-a.log 2>&1 < /dev/null &)
-(cd /tmp/fchan-b && setsid env APDEBUG=1 ./fchan-test > /tmp/fchan-b.log 2>&1 < /dev/null &)
+(cd /tmp/fchan-a && setsid env APDEBUG=1 AP_ALLOW_PRIVATE=true ./fchan-test > /tmp/fchan-a.log 2>&1 < /dev/null &)
+(cd /tmp/fchan-b && setsid env APDEBUG=1 AP_ALLOW_PRIVATE=true ./fchan-test > /tmp/fchan-b.log 2>&1 < /dev/null &)
 
 i=0
 until wget -q -O /dev/null http://127.0.0.1:3010/nodeinfo/2.0.json && wget -q -O /dev/null http://127.0.0.1:3020/nodeinfo/2.0.json; do
@@ -79,8 +80,8 @@ until wget -q -O /dev/null http://127.0.0.1:3010/nodeinfo/2.0.json && wget -q -O
   sleep 2
 done
 
-(cd /tmp/fchan-a && ./build/integration/seed-bin -board board-a) 2>&1 | tail -1
-(cd /tmp/fchan-b && ./build/integration/seed-bin -board board-b) 2>&1 | tail -1
+(cd /tmp/fchan-a && env AP_ALLOW_PRIVATE=true ./build/integration/seed-bin -board board-a) 2>&1 | tail -1
+(cd /tmp/fchan-b && env AP_ALLOW_PRIVATE=true ./build/integration/seed-bin -board board-b) 2>&1 | tail -1
 
 wget -q -O- "http://127.0.0.1:3010/.well-known/webfinger?resource=acct:board-a@localhost:3010" | head -c 200
 echo
