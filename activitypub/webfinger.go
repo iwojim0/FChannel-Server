@@ -45,7 +45,7 @@ func GetActor(id string) (Actor, error) {
 
 	req.Header.Set("Accept", config.ActivityStreams)
 
-	resp, err := util.RouteProxy(req)
+	resp, err := DoSignedAPGet(req)
 
 	if err != nil {
 		return respActor, util.MakeError(err, "GetActor")
@@ -188,7 +188,7 @@ func FingerRequest(actor string, instance string) (*http.Response, error) {
 			return nil, util.MakeError(err, "FingerRequest")
 		}
 
-		resp, lastErr = util.RouteProxy(req)
+		resp, lastErr = DoSignedAPGet(req)
 
 		if lastErr != nil {
 			continue
@@ -248,7 +248,7 @@ func FingerRequest(actor string, instance string) (*http.Response, error) {
 
 	req.Header.Set("Accept", config.ActivityStreams)
 
-	resp, err = util.RouteProxy(req)
+	resp, err = DoSignedAPGet(req)
 	if err != nil {
 		return resp, util.MakeError(err, "FingerRequest")
 	}

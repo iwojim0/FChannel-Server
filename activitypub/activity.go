@@ -192,7 +192,7 @@ func (activity Activity) CheckValid() (Collection, bool, error) {
 
 	req.Header.Set("Accept", config.ActivityStreams)
 
-	resp, err := util.RouteProxy(req)
+	resp, err := DoSignedAPGetWith(req, activity.Actor)
 	if err != nil {
 		return respCollection, false, util.MakeError(err, "CheckValid")
 	}
@@ -235,7 +235,7 @@ func (activity Activity) GetCollection() (Collection, error) {
 	}
 
 	req.Header.Set("Accept", config.ActivityStreams)
-	resp, err := util.RouteProxy(req)
+	resp, err := DoSignedAPGetWith(req, activity.Actor)
 	if err != nil {
 		return nColl, util.MakeError(err, "GetCollection")
 	}

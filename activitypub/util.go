@@ -335,7 +335,7 @@ func GetActorCollectionReq(collection string) (Collection, error) {
 	// TODO: rewrite this for fiber
 	req.Header.Set("Accept", config.ActivityStreams)
 
-	resp, err := util.RouteProxy(req)
+	resp, err := DoSignedAPGet(req)
 
 	if err != nil {
 		return nCollection, util.MakeError(err, "GetActorCollectionReq")

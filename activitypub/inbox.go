@@ -292,7 +292,7 @@ func FetchObject(id string) (ObjectBase, error) {
 
 	req.Header.Set("Accept", config.ActivityStreams)
 
-	resp, err := util.RouteProxy(req)
+	resp, err := DoSignedAPGet(req)
 	if err != nil {
 		return nObj, util.MakeError(err, "FetchObject")
 	}

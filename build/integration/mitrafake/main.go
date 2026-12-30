@@ -382,6 +382,12 @@ func serve() {
 			return
 		}
 
+		if r.URL.Path == "/actors/"+acctName || r.URL.Path == "/actors/"+acctName+"/followers" {
+			if !requireGETSignature(w, r) {
+				return
+			}
+		}
+
 		if r.URL.Path == "/actors/"+acctName+"/followers" {
 			// Mitra serves the social graph only as a count: an empty
 			// OrderedCollection without items, and 403 for ?page. The
@@ -424,6 +430,10 @@ func serve() {
 	})
 
 	mux.HandleFunc("/objects/", func(w http.ResponseWriter, r *http.Request) {
+		if !requireGETSignature(w, r) {
+			return
+		}
+
 		id := "http://127.0.0.1:3030" + r.URL.Path
 
 		servedObjectsMu.Lock()
@@ -447,6 +457,39 @@ func serve() {
 	})
 
 	log.Fatal(http.ListenAndServe("127.0.0.1:3030", mux))
+}
+
+func requireGETSignature(w http.ResponseWriter, r *http.Request) bool {
+	if os.Getenv("STRICT_GET_SIGNATURE") == "" {
+		return true
+	}
+
+	if err := verifyLikeMitra(r, nil); err != nil {
+		stateMu.Lock()
+		rejectedInbox++
+		stateMu.Unlock()
+
+		w.Header().Set("WWW-Authenticate", "Signature")
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return false
+	}
+
+	log.Printf("GET_SIGNATURE_OK %s %s", r.Method, r.URL.RequestURI())
+
+	return true
+}
+
+func cavageSignatureHeader(r *http.Request) string {
+	if sig := r.Header.Get("Signature"); sig != "" {
+		return sig
+	}
+
+	auth := r.Header.Get("Authorization")
+	if strings.HasPrefix(strings.ToLower(auth), "signature ") {
+		return strings.TrimSpace(auth[len("signature "):])
+	}
+
+	return ""
 }
 
 // serveInbox verifies a delivered activity the way Mitra's
@@ -597,7 +640,7 @@ func serveInbox(w http.ResponseWriter, r *http.Request) {
 // rfc2822-parsable Date (literal "UTC" is rejected by chrono), the body
 // digest and keyId == publicKey.id, then checks RSA-SHA256.
 func verifyLikeMitra(r *http.Request, body []byte) error {
-	sigHeader := r.Header.Get("Signature")
+	sigHeader := cavageSignatureHeader(r)
 	if sigHeader == "" {
 		return fmt.Errorf("missing request signature")
 	}
@@ -626,7 +669,7 @@ func verifyLikeMitra(r *http.Request, body []byte) error {
 	for _, h := range headers {
 		switch strings.ToLower(h) {
 		case "(request-target)":
-			lines = append(lines, "(request-target): "+strings.ToLower(r.Method)+" "+r.URL.Path)
+			lines = append(lines, "(request-target): "+strings.ToLower(r.Method)+" "+r.URL.RequestURI())
 		case "host":
 			lines = append(lines, "host: "+r.Host)
 		case "digest":

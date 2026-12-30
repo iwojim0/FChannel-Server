@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FChannel0/FChannel-Server/util"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -1211,6 +1212,100 @@ func TestStandardSocialCollectionSupportsPageDocument(t *testing.T) {
 
 	if page["type"] != "OrderedCollectionPage" || page["id"] != id+"?page=true" || page["partOf"] != id {
 		t.Fatalf("social collection page malformed: %+v", page)
+	}
+}
+
+func TestSignedGETRequestCarriesCavageAuthorization(t *testing.T) {
+	req := httptest.NewRequest("GET", "https://remote.example/actors/alice?x=1", nil)
+	req.Host = "remote.example"
+
+	signer := Actor{
+		Id:        "http://localhost/fedi",
+		PublicKey: PublicKeyPem{Id: "http://localhost/fedi#main-key"},
+	}
+
+	err := signAPGetRequestWith(req, signer, func(sig string) (string, error) {
+		want := "(request-target): get /actors/alice?x=1\nhost: remote.example\ndate: " + req.Header.Get("Date")
+		if sig != want {
+			t.Fatalf("bad signing string:\n got %q\nwant %q", sig, want)
+		}
+
+		return "c2ln", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	auth := req.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, "Signature ") {
+		t.Fatalf("signed GET must use Authorization Signature scheme: %q", auth)
+	}
+
+	if !strings.Contains(auth, `keyId="http://localhost/fedi#main-key"`) || !strings.Contains(auth, `headers="(request-target) host date"`) || !strings.Contains(auth, `signature="c2ln"`) {
+		t.Fatalf("signed GET Authorization malformed: %q", auth)
+	}
+
+	if req.Header.Get("Signature") == "" {
+		t.Fatalf("legacy Cavage Signature header must accompany Authorization: %+v", req.Header)
+	}
+
+	if req.Header.Get("Date") == "" {
+		t.Fatalf("signed GET must set Date: %+v", req.Header)
+	}
+}
+
+func TestSignedGETRedirectResigns(t *testing.T) {
+	var signedTargets []string
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "/actors/alice", http.StatusFound)
+			return
+		}
+
+		signedTargets = append(signedTargets, r.Header.Get("Signature"))
+		w.Header().Set("Content-Type", "application/activity+json")
+		w.WriteHeader(200)
+	}))
+	defer target.Close()
+
+	req, err := http.NewRequest("GET", target.URL+"/redirect", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	signer := Actor{
+		Id:        "http://localhost/fedi",
+		PublicKey: PublicKeyPem{Id: "http://localhost/fedi#main-key"},
+	}
+
+	err = signAPGetRequestWith(req, signer, func(sig string) (string, error) {
+		if strings.Contains(sig, " /redirect ") {
+			return "initial", nil
+		}
+
+		return "resigned", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := util.RouteProxyWithResign(req, func(next *http.Request) error {
+		return signAPGetRequestWith(next, signer, func(sig string) (string, error) {
+			return "resigned", nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		t.Fatalf("unexpected redirect status %d", resp.StatusCode)
+	}
+
+	if len(signedTargets) != 1 || signedTargets[0] != "keyId=\"http://localhost/fedi#main-key\",headers=\"(request-target) host date\",signature=\"resigned\"" {
+		t.Fatalf("redirect request was not re-signed: %+v", signedTargets)
 	}
 }
 

@@ -236,7 +236,7 @@ func fetchJSON(url string) ([]byte, error) {
 
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := util.RouteProxy(req)
+	resp, err := DoSignedAPGet(req)
 	if err != nil {
 		return nil, util.MakeError(err, "fetchJSON")
 	}
