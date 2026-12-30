@@ -21,10 +21,10 @@ import (
 )
 
 func main() {
-	cmd := flag.String("cmd", "follow", "follow|post|quote|form|announce|mention")
+	cmd := flag.String("cmd", "follow", "follow|post|quote|form|announce|unannounce|grouprepost|undorepost|mention")
 	me := flag.String("me", "", "local board name")
-	target := flag.String("target", "", "remote actor id (follow)")
-	to := flag.String("to", "", "comma separated recipients (announce)")
+	target := flag.String("target", "", "remote actor id (follow) / note id (announce, unannounce, grouprepost, undorepost)")
+	to := flag.String("to", "", "comma separated recipients (announce) / group IRI (grouprepost, undorepost)")
 	attach := flag.String("attach", "", "media href to attach to a post")
 	flag.Parse()
 
@@ -632,6 +632,121 @@ func main() {
 		}
 
 		log.Println("announced:", *target, "to", recipients)
+
+	case "unannounce":
+		// Send an Undo{object:{type:Announce,object:<note>}} to the followers,
+		// the shape a peer uses to withdraw a repost (Mastodon/Pleroma embed the
+		// Announce and reference the original note by IRI).
+		if *target == "" {
+			log.Fatal("missing -target (note id to unannounce)")
+		}
+
+		var recipients []string
+
+		if *to != "" {
+			recipients = strings.Split(*to, ",")
+		} else {
+			followers, err := actor.GetFollower()
+			if err != nil {
+				log.Fatal(err)
+			}
+
+			for _, f := range followers {
+				recipients = append(recipients, f.Id)
+			}
+		}
+
+		if len(recipients) == 0 {
+			log.Fatal("no followers to unannounce to")
+		}
+
+		undo := activitypub.Activity{
+			Type:  "Undo",
+			Id:    activitypub.RandomActivityID(actor.Id),
+			Actor: &actor,
+			To:    append([]string{"https://www.w3.org/ns/activitystreams#Public"}, recipients...),
+			Object: activitypub.ObjectBase{
+				Type:         "Announce",
+				Actor:        actor.Id,
+				AttributedTo: actor.Id,
+				Object:       &activitypub.NestedObjectBase{Id: *target},
+			},
+		}
+
+		if err := undo.MakeRequestInbox(); err != nil {
+			log.Fatal(err)
+		}
+
+		log.Println("unannounced:", *target, "to", recipients)
+
+	case "grouprepost":
+		// Drive the real inbound import (Activity.ProcessInboxAnnounce) with a
+		// FEP-1b12 rebroadcast whose audience names only the group's followers
+		// collection, never the member boards. The board must cache the note
+		// because it follows the group, not because it is a named recipient.
+		if *target == "" || *to == "" {
+			log.Fatal("grouprepost needs -target (note id) and -to (group IRI)")
+		}
+
+		group := *to
+
+		repost := activitypub.Activity{
+			Type:   "Announce",
+			Id:     group + "/announce/" + fmt.Sprint(time.Now().Unix()),
+			Actor:  &activitypub.Actor{Id: group},
+			Object: activitypub.ObjectBase{Id: *target},
+			To:     []string{group + "/followers", "https://www.w3.org/ns/activitystreams#Public"},
+		}
+
+		if err := repost.ProcessInboxAnnounce(); err != nil {
+			log.Fatalf("FAIL: ProcessInboxAnnounce: %v", err)
+		}
+
+		var cached int
+		if err := config.DB.QueryRow(`select count(*) from cacheactivitystream where id=$1 and actor=$2`, *target, actor.Id).Scan(&cached); err != nil {
+			log.Fatalf("FAIL: read repost cache: %v", err)
+		}
+
+		if cached != 1 {
+			log.Fatalf("FAIL: group rebroadcast not cached for %s via the followers audience", actor.Id)
+		}
+
+		log.Println("GROUPREPOST_OK", *target, "cached via followers audience for", actor.Id)
+
+	case "undorepost":
+		// Undo the group rebroadcast and require the repost row to disappear
+		// from the member board cache.
+		if *target == "" || *to == "" {
+			log.Fatal("undorepost needs -target (note id) and -to (group IRI)")
+		}
+
+		group := *to
+
+		undo := activitypub.Activity{
+			Type:  "Undo",
+			Id:    group + "/undo/" + fmt.Sprint(time.Now().Unix()),
+			Actor: &activitypub.Actor{Id: group},
+			Object: activitypub.ObjectBase{
+				Type:   "Announce",
+				Actor:  group,
+				Object: &activitypub.NestedObjectBase{Id: *target},
+			},
+		}
+
+		if err := undo.ProcessInboxUndo(); err != nil {
+			log.Fatalf("FAIL: ProcessInboxUndo: %v", err)
+		}
+
+		var cached int
+		if err := config.DB.QueryRow(`select count(*) from cacheactivitystream where id=$1 and actor=$2`, *target, actor.Id).Scan(&cached); err != nil {
+			log.Fatalf("FAIL: read repost cache: %v", err)
+		}
+
+		if cached != 0 {
+			log.Fatalf("FAIL: repost still cached after Undo(Announce) for %s", actor.Id)
+		}
+
+		log.Println("UNDOREPOST_OK", *target, "removed from", actor.Id)
 
 	default:
 		log.Fatal("unknown -cmd")

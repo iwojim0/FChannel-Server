@@ -13,17 +13,19 @@ type AtContextRaw struct {
 
 type ActivityRaw struct {
 	AtContextRaw
-	Type      string          `json:"type,omitempty"`
-	Id        string          `json:"id,omitempty"`
-	Name      string          `json:"name,omitempty"`
-	Summary   string          `json:"summary,omitempty"`
-	Auth      string          `json:"auth,omitempty"`
-	ToRaw     json.RawMessage `json:"to,omitempty"`
-	BtoRaw    json.RawMessage `json:"bto,omitempty"`
-	CcRaw     json.RawMessage `json:"cc,omitempty"`
-	Published time.Time       `json:"published,omitempty"`
-	ActorRaw  json.RawMessage `json:"actor,omitempty"`
-	ObjectRaw json.RawMessage `json:"object,omitempty"`
+	Type       string          `json:"type,omitempty"`
+	Id         string          `json:"id,omitempty"`
+	Name       string          `json:"name,omitempty"`
+	Summary    string          `json:"summary,omitempty"`
+	Auth       string          `json:"auth,omitempty"`
+	ToRaw      json.RawMessage `json:"to,omitempty"`
+	BtoRaw     json.RawMessage `json:"bto,omitempty"`
+	CcRaw      json.RawMessage `json:"cc,omitempty"`
+	TargetRaw  json.RawMessage `json:"target,omitempty"`
+	AudienceRaw json.RawMessage `json:"audience,omitempty"`
+	Published  time.Time       `json:"published,omitempty"`
+	ActorRaw   json.RawMessage `json:"actor,omitempty"`
+	ObjectRaw  json.RawMessage `json:"object,omitempty"`
 }
 
 type AtContext struct {
@@ -108,7 +110,8 @@ type Activity struct {
 	To        []string   `json:"to,omitempty"`
 	Bto       []string   `json:"bto,omitempty"`
 	Cc        []string   `json:"cc,omitempty"`
-	Target    []string   `json:"target,omitempty"`
+	Target    []string   `json:"-"`
+	Audience  []string   `json:"-"`
 	Published time.Time  `json:"published,omitempty"`
 	Object    ObjectBase `json:"object,omitempty"`
 }

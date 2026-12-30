@@ -164,6 +164,20 @@ func GetActivityFromJson(ctx *fiber.Ctx) (Activity, error) {
 		return nActivity, util.MakeError(err, "GetActivityFromJson")
 	}
 
+	// A FEP-1b12 group rebroadcast names the group's own followers
+	// collection in "target" (and "audience") rather than listing every
+	// member, so parse both to recognise the audience a member board
+	// belongs to.
+	target, err := GetToFromJson(respActivity.TargetRaw)
+	if err != nil {
+		return nActivity, util.MakeError(err, "GetActivityFromJson")
+	}
+
+	audience, err := GetToFromJson(respActivity.AudienceRaw)
+	if err != nil {
+		return nActivity, util.MakeError(err, "GetActivityFromJson")
+	}
+
 	nActivity.AtContext.Context = "https://www.w3.org/ns/activitystreams"
 	nActivity.Id = respActivity.Id
 	nActivity.Type = nType
@@ -177,6 +191,14 @@ func GetActivityFromJson(ctx *fiber.Ctx) (Activity, error) {
 
 	if len(cc) > 0 {
 		nActivity.Cc = cc
+	}
+
+	if len(target) > 0 {
+		nActivity.Target = target
+	}
+
+	if len(audience) > 0 {
+		nActivity.Audience = audience
 	}
 
 	nActivity.Name = respActivity.Name

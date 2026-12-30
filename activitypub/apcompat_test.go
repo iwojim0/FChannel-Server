@@ -631,6 +631,112 @@ func TestUndoFollowInfoRejectsGarbage(t *testing.T) {
 	}
 }
 
+func TestUndoAnnounceInfoEmbedded(t *testing.T) {
+	act := Activity{
+		Actor: &Actor{Id: "http://group.example/group"},
+		Object: ObjectBase{
+			Type:  "Announce",
+			Actor: "http://group.example/group",
+			Object: &NestedObjectBase{
+				Id: "http://remote.example/posts/1",
+			},
+		},
+	}
+
+	announcer, note := undoAnnounceInfo(act)
+
+	if announcer != "http://group.example/group" || note != "http://remote.example/posts/1" {
+		t.Fatalf("embedded announce undo not resolved: (%q,%q)", announcer, note)
+	}
+}
+
+func TestUndoAnnounceInfoEmbeddedCreateWrapper(t *testing.T) {
+	// Some servers wrap the announced note in a Create.
+	act := Activity{
+		Actor: &Actor{Id: "http://group.example/group"},
+		Object: ObjectBase{
+			Type:  "Announce",
+			Actor: "http://group.example/group",
+			Object: &NestedObjectBase{
+				Type: "Create",
+				Object: &NestedObjectBase{
+					Id: "http://remote.example/posts/2",
+				},
+			},
+		},
+	}
+
+	announcer, note := undoAnnounceInfo(act)
+
+	if announcer != "http://group.example/group" || note != "http://remote.example/posts/2" {
+		t.Fatalf("create-wrapped announce undo not resolved: (%q,%q)", announcer, note)
+	}
+}
+
+func TestUndoAnnounceInfoLegacyWrapper(t *testing.T) {
+	act := Activity{
+		Actor: &Actor{Id: "http://group.example/group"},
+		Object: ObjectBase{
+			Object: &NestedObjectBase{
+				Type:  "Announce",
+				Actor: "http://group.example/group",
+				Object: &NestedObjectBase{
+					Id: "http://remote.example/posts/3",
+				},
+			},
+		},
+	}
+
+	announcer, note := undoAnnounceInfo(act)
+
+	if announcer != "http://group.example/group" || note != "http://remote.example/posts/3" {
+		t.Fatalf("legacy wrapper announce undo not resolved: (%q,%q)", announcer, note)
+	}
+}
+
+func TestUndoAnnounceInfoIgnoresFollow(t *testing.T) {
+	act := Activity{
+		Actor: &Actor{Id: "http://x/users/a"},
+		Object: ObjectBase{
+			Type:   "Follow",
+			Object: &NestedObjectBase{Id: "http://fchan.example/board"},
+		},
+	}
+
+	announcer, note := undoAnnounceInfo(act)
+
+	if announcer != "" || note != "" {
+		t.Fatalf("Undo(Follow) must not resolve as an announce undo, got (%q,%q)", announcer, note)
+	}
+}
+
+func TestNamesGroupFollowersCollectionAndAudience(t *testing.T) {
+	group := "http://group.example/group"
+
+	collection := Activity{
+		To:     []string{group + "/followers", "https://www.w3.org/ns/activitystreams#Public"},
+		Target: []string{group + "/followers"},
+	}
+	if !namesGroupFollowers(group, collection) {
+		t.Fatal("followers collection audience not recognised")
+	}
+
+	viaAudience := Activity{
+		To:       []string{"https://www.w3.org/ns/activitystreams#Public"},
+		Audience: []string{group},
+	}
+	if !namesGroupFollowers(group, viaAudience) {
+		t.Fatal("audience-named group not recognised")
+	}
+
+	direct := Activity{
+		To: []string{"http://other.example/board", "https://www.w3.org/ns/activitystreams#Public"},
+	}
+	if namesGroupFollowers(group, direct) {
+		t.Fatal("explicit member list must not be treated as a group audience")
+	}
+}
+
 func TestStandardObjectStripsEmptyArtifacts(t *testing.T) {
 	// Mirrors the live production note: root post whose zero-value
 	// InReplyTo/Preview/Replies fields Go's encoder cannot omit.

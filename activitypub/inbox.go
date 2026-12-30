@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/FChannel0/FChannel-Server/config"
 	"github.com/FChannel0/FChannel-Server/util"
@@ -68,7 +69,7 @@ func (activity Activity) HandleFollowConfirmation(accepted bool) error {
 }
 
 // ProcessInboxAnnounce caches a FEP-1b12 group rebroadcast (or a plain
-// repost) for every local board that follows the announcing actor.
+// repost) for every local board that is a member of the announcing group.
 func (activity Activity) ProcessInboxAnnounce() error {
 	if activity.Actor == nil || activity.Actor.Id == "" {
 		return nil
@@ -88,31 +89,9 @@ func (activity Activity) ProcessInboxAnnounce() error {
 	// re-sent onward when the board relays the Announce).
 	note.Content = StandardContentToText(note.Content)
 
-	for _, e := range append(append([]string{}, activity.To...), activity.Cc...) {
-		board, err := GetActorFromDB(e)
-		if err != nil || board.Id == "" || board.Name == "overboard" {
-			continue
-		}
-
-		following, err := board.GetFollowing()
-		if err != nil {
-			continue
-		}
-
-		subscribed := false
-		for _, f := range following {
-			if f.Id == activity.Actor.Id {
-				subscribed = true
-				break
-			}
-		}
-
-		if !subscribed {
-			continue
-		}
-
+	for _, board := range announceMemberBoards(activity) {
 		cached := note
-		cached.Actor = board.Id
+		cached.Actor = board
 
 		if known, _ := cached.IsCached(); known {
 			continue
@@ -124,6 +103,125 @@ func (activity Activity) ProcessInboxAnnounce() error {
 	}
 
 	return nil
+}
+
+// announceMemberBoards resolves the local boards a rebroadcast must reach. A
+// FEP-1b12 group announces to its own followers collection (named in target,
+// to/cc or the audience property), never to each member, so the membership is
+// read from the following table: every local actor that follows the
+// announcing group is a member. The directly-named recipients are still
+// honoured so plain reposts that name a board keep working.
+func announceMemberBoards(activity Activity) []string {
+	if activity.Actor == nil || activity.Actor.Id == "" {
+		return nil
+	}
+
+	announcer := activity.Actor.Id
+
+	seen := map[string]bool{}
+	var boards []string
+
+	add := func(id string) {
+		if id == "" || seen[id] {
+			return
+		}
+
+		board, err := GetActorFromDB(id)
+		if err != nil || board.Id == "" || board.Name == "overboard" {
+			return
+		}
+
+		if !actorFollows(board.Id, announcer) {
+			return
+		}
+
+		seen[board.Id] = true
+		boards = append(boards, board.Id)
+	}
+
+	audience := append(append([]string{}, activity.To...), activity.Cc...)
+	audience = append(audience, activity.Target...)
+
+	for _, e := range audience {
+		add(e)
+	}
+
+	// The rebroadcast names the group's followers collection rather than the
+	// members, so expand that audience to every local subscriber.
+	if namesGroupFollowers(announcer, activity) {
+		for _, member := range localFollowersOf(announcer) {
+			add(member)
+		}
+	}
+
+	return boards
+}
+
+// namesGroupFollowers reports whether the rebroadcast audience is the group's
+// own followers collection (the FEP-1b12 group audience) instead of an
+// explicit member list.
+func namesGroupFollowers(announcer string, activity Activity) bool {
+	if announcer == "" {
+		return false
+	}
+
+	if util.IsInStringArray(activity.Audience, announcer) {
+		return true
+	}
+
+	audience := append(append([]string{}, activity.To...), activity.Cc...)
+	audience = append(audience, activity.Target...)
+
+	groupFollowers := announcer + "/followers"
+
+	for _, e := range audience {
+		if e == groupFollowers {
+			return true
+		}
+
+		if strings.HasSuffix(e, "/followers") && strings.TrimSuffix(e, "/followers") == announcer {
+			return true
+		}
+	}
+
+	return false
+}
+
+// actorFollows reports whether the local actor id already follows actor.
+func actorFollows(id, actor string) bool {
+	var existing string
+
+	err := config.DB.QueryRow(`select following from following where id=$1 and following=$2`, id, actor).Scan(&existing)
+
+	return err == nil
+}
+
+// localFollowersOf lists the local actors that follow the given actor; they are
+// the members of a FEP-1b12 group that announced to its followers collection.
+func localFollowersOf(actor string) []string {
+	if actor == "" {
+		return nil
+	}
+
+	rows, err := config.DB.Query(`select id from following where following=$1`, actor)
+	if err != nil {
+		return nil
+	}
+
+	defer rows.Close()
+
+	var members []string
+
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			continue
+		}
+
+		members = append(members, id)
+	}
+
+	return members
 }
 
 // ProcessInboxUpdate refreshes cached objects when the originating server
@@ -227,7 +325,7 @@ func undoFollowInfo(activity Activity) (string, string) {
 }
 
 // ProcessInboxUndo processes Undo(Follow) by removing the follower/following
-// relation between the sender and the original follow target.
+// relation, and Undo(Announce) by dropping the cached repost.
 func (activity Activity) ProcessInboxUndo() error {
 	if activity.Actor == nil || activity.Actor.Id == "" {
 		return nil
@@ -236,6 +334,10 @@ func (activity Activity) ProcessInboxUndo() error {
 	unfollower, target := undoFollowInfo(activity)
 
 	if unfollower == "" || target == "" {
+		if announcer, noteID := undoAnnounceInfo(activity); noteID != "" {
+			return activity.processUndoAnnounce(announcer, noteID)
+		}
+
 		if config.ApDebug {
 			config.Log.Printf("APDEBUG undo: no follow info from %s", activity.Actor.Id)
 		}
@@ -254,6 +356,96 @@ func (activity Activity) ProcessInboxUndo() error {
 	}
 
 	config.Log.Println("undo follow: " + unfollower + " unfollowed " + target)
+
+	return nil
+}
+
+// undoAnnounceInfo resolves the (announcer, announced note) pair carried by an
+// Undo of a repost, in the shapes seen in the wild: an embedded Announce, an
+// Announce referenced by IRI, and the legacy wrapper form.
+func undoAnnounceInfo(activity Activity) (string, string) {
+	sender := ""
+	if activity.Actor != nil {
+		sender = activity.Actor.Id
+	}
+
+	ann := activity.Object
+
+	// Undo{object:"<announce IRI>"} carries no payload; dereference it.
+	if ann.Type != "Announce" && ann.Id != "" {
+		if fetched, err := FetchObject(ann.Id); err == nil && fetched.Type == "Announce" {
+			ann = fetched
+		}
+	}
+
+	if ann.Type != "Announce" && ann.Object != nil && ann.Object.Type == "Announce" {
+		ann = objectFromNested(ann.Object)
+	}
+
+	if ann.Type != "Announce" {
+		return "", ""
+	}
+
+	announcer := ann.Actor
+	if announcer == "" {
+		announcer = sender
+	}
+
+	return announcer, announcedObjectID(ann.Object)
+}
+
+// announcedObjectID returns the IRI of the object a Create/Announce wraps,
+// unwrapping any further embedded activity, or the object's own IRI.
+func announcedObjectID(n *NestedObjectBase) string {
+	if n == nil {
+		return ""
+	}
+
+	note := objectFromNested(n)
+
+	switch note.Type {
+	case "Create", "Update", "Announce":
+		if note.Object != nil {
+			return announcedObjectID(note.Object)
+		}
+	}
+
+	return note.Id
+}
+
+// processUndoAnnounce removes the cached reposts of a note from the boards
+// that could have received them from the announcing actor. The repost marker in
+// replies is only dropped when no local conversation still hangs from the note,
+// so an un-repost never silently deletes a live thread.
+func (activity Activity) processUndoAnnounce(announcer, noteID string) error {
+	if announcer == "" && activity.Actor != nil {
+		announcer = activity.Actor.Id
+	}
+
+	if announcer == "" || noteID == "" {
+		return nil
+	}
+
+	result, err := config.DB.Exec(`delete from cacheactivitystream where id=$1 and type='Note' and actor in (select id from following where following=$2)`, noteID, announcer)
+	if err != nil {
+		return util.MakeError(err, "ProcessInboxUndo")
+	}
+
+	removed, err := result.RowsAffected()
+	if err != nil {
+		removed = 0
+	}
+
+	if removed > 0 {
+		query := `delete from replies where id=$1 and not exists (select 1 from replies where inreplyto=$1)`
+		if _, err := config.DB.Exec(query, noteID); err != nil {
+			return util.MakeError(err, "ProcessInboxUndo")
+		}
+	}
+
+	if config.ApDebug {
+		config.Log.Printf("APDEBUG undo: %s un-announced %s (removed %d repost(s))", announcer, noteID, removed)
+	}
 
 	return nil
 }
