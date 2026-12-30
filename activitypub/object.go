@@ -220,13 +220,17 @@ func (obj ObjectBase) CreatePreview() *NestedObjectBase {
 }
 
 func (obj ObjectBase) DeleteAndRepliesRequest() error {
-	activity, err := obj.CreateActivity("Delete")
-
+	nObj, err := obj.GetCollectionFromPath()
 	if err != nil {
 		return util.MakeError(err, "DeleteAndRepliesRequest")
 	}
 
-	nObj, err := obj.GetCollectionFromPath()
+	if obj.Actor == "" && len(nObj.OrderedItems) > 0 {
+		obj.Actor = nObj.OrderedItems[0].Actor
+	}
+
+	activity, err := obj.CreateActivity("Delete")
+
 	if err != nil {
 		return util.MakeError(err, "DeleteAndRepliesRequest")
 	}
@@ -374,13 +378,20 @@ func (obj ObjectBase) DeleteRepliedTo() error {
 }
 
 func (obj ObjectBase) DeleteRequest() error {
-	activity, err := obj.CreateActivity("Delete")
+	nObj, err := obj.GetFromPath()
 
 	if err != nil {
 		return util.MakeError(err, "DeleteRequest")
 	}
 
-	nObj, err := obj.GetFromPath()
+	// Resolve the actor before building the activity so its id is rooted at an
+	// absolute actor URI. The password-delete flow passes ObjectBase{Id} with no
+	// actor, which previously produced a relative "/activity/..." id.
+	if obj.Actor == "" {
+		obj.Actor = nObj.Actor
+	}
+
+	activity, err := obj.CreateActivity("Delete")
 
 	if err != nil {
 		return util.MakeError(err, "DeleteRequest")

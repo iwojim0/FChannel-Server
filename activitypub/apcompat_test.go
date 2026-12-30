@@ -466,6 +466,28 @@ func TestSocialCollectionReadableViaEntries(t *testing.T) {
 	}
 }
 
+// TestRandomActivityIDIsAbsolute guards guide "Identifiers are RFC-3986
+// absolute URIs": an activity id must never fall back to a relative
+// "/activity/..." reference, even when the caller has not resolved an actor
+// (the delete-from-password flow built ObjectBase{Id} without an actor).
+func TestRandomActivityIDIsAbsolute(t *testing.T) {
+	originalDomain := config.Domain
+	config.Domain = "http://localhost:8081"
+	defer func() { config.Domain = originalDomain }()
+
+	if got := RandomActivityID("http://localhost:8081/fedi"); !strings.HasPrefix(got, "http://localhost:8081/fedi/activity/") {
+		t.Fatalf("actor-scoped id is not absolute: %q", got)
+	}
+
+	got := RandomActivityID("")
+	if strings.HasPrefix(got, "/") {
+		t.Fatalf("activity id fell back to a relative reference: %q", got)
+	}
+	if !strings.HasPrefix(got, "http://localhost:8081/activity/") {
+		t.Fatalf("empty-actor id did not fall back to the instance domain: %q", got)
+	}
+}
+
 func TestCollectionKeepsActorObject(t *testing.T) {
 	doc := []byte(`{"@context":"https://www.w3.org/ns/activitystreams","type":"OrderedCollection","actor":{"type":"Service","id":"http://localhost:8081/fedi","name":"fedi"},"totalItems":1}`)
 

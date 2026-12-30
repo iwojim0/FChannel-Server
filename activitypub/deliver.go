@@ -6,19 +6,31 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/FChannel0/FChannel-Server/config"
 	"github.com/FChannel0/FChannel-Server/util"
 )
 
 // RandomActivityID builds a unique, instance-scoped identifier for an
 // outgoing activity. Standard implementations (Mitra, Mastodon) reject
 // activities without an id.
+//
+// The base must yield an absolute URI (guide: "Identifiers are RFC-3986
+// absolute URIs"). When the caller has not resolved an actor yet (e.g. the
+// delete-from-password flow builds ObjectBase{Id} without an actor) fall back
+// to the instance domain so a relative "/activity/..." reference is never
+// emitted on the wire.
 func RandomActivityID(actorID string) string {
 	key, err := util.CreateKey(24)
 	if err != nil {
 		key = fmt.Sprint(time.Now().UnixNano())
 	}
 
-	return actorID + "/activity/" + key
+	base := actorID
+	if base == "" {
+		base = config.Domain
+	}
+
+	return base + "/activity/" + key
 }
 
 // DigestBody returns the base64 encoded SHA-256 digest value expected in the
