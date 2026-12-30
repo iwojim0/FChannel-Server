@@ -153,6 +153,14 @@ FEDI_HELLO=$(psql -h localhost -p 5433 -U postgres -d fchan -tAc \
   "select count(*) from cacheactivitystream where actor='http://localhost:3010/fedi' and id in (select id from replies where inreplyto='') and type='Note' and content like 'hello from mitrafake%'")
 echo "FEDI_HELLO $FEDI_HELLO"
 
+echo "== a standard-peer Note carrying its own actor is still attributed to the board =="
+# Pleroma/litepub put the poster IRI in the Note's "actor"; the cached row must
+# be keyed to the receiving board, or the feed (which keys on the board IRI)
+# drops it and the post is invisible even though it was accepted.
+PLEROMA_ACTOR_NOTE=$(psql -h localhost -p 5433 -U postgres -d fchan -tAc \
+  "select count(*) from cacheactivitystream where actor='http://localhost:3010/fedi' and id in (select id from replies where inreplyto='') and type='Note' and content like 'pleroma actor note from mitrafake%'")
+echo "PLEROMA_ACTOR_NOTE $PLEROMA_ACTOR_NOTE"
+
 echo "== A follower table (expect no row for the alice actor after Undo) =="
 psql -h localhost -p 5433 -U postgres -d fchan -c "select id,follower,activityid from follower"
 echo "== A cacheactivitystream (expect the mitrafake note cached from the Create) =="
@@ -170,6 +178,10 @@ echo "== result =="
 RC=$FAKE_RC
 if [ "$FEDI_HELLO" -lt 1 ]; then
   echo "DISPLAY FAIL: federated note not shown on /fedi"
+  RC=1
+fi
+if [ "$PLEROMA_ACTOR_NOTE" -lt 1 ]; then
+  echo "DISPLAY FAIL: standard-peer note carrying its own actor not shown on /fedi"
   RC=1
 fi
 if [ "$ID_LEN" != "2000" ]; then

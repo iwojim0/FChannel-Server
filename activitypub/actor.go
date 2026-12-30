@@ -1485,12 +1485,14 @@ func (actor Actor) ProcessInboxCreate(activity Activity) error {
 				}
 			}
 
-			// Standard servers (Mitra, Mastodon) keep the social graph
-			// private, so the poster's followers collection is always
+			// Standard servers (Mitra, Mastodon, Pleroma) keep the social
+			// graph private, so the poster's followers collection is always
 			// empty and the legacy "board follows the poster" gate can
 			// never pass. A Create delivered to this inbox and addressed
 			// to the board is itself the intent to publish here.
-			if UseStandardFormat(activity.Actor.Id) {
+			standard := UseStandardFormat(activity.Actor.Id)
+
+			if standard {
 				if config.ApDebug {
 					config.Log.Printf("APDEBUG create: standard peer %s, caching without follower check", activity.Actor.Id)
 				}
@@ -1506,10 +1508,16 @@ func (actor Actor) ProcessInboxCreate(activity Activity) error {
 				return nil
 			}
 
-			// Standard notes have no "actor" property; attribute the
-			// cache row to the receiving board so it appears in its
-			// feed (legacy objects keep their poster actor).
-			if activity.Object.Actor == "" {
+			// The board feed selects cached rows by the receiving board's
+			// IRI, not the poster (the board does not follow standard peers).
+			// Mastodon notes omit "actor" so the legacy guard below already
+			// attributes them to the board, but Pleroma/litepub notes carry
+			// the poster's IRI; without forcing it here the row is keyed to
+			// the remote actor and the catalog filter drops it, so the post
+			// never appears on the board. The poster stays in attributedTo,
+			// which is what readers actually see. Legacy fchan objects keep
+			// their poster actor (the board follows them).
+			if standard || activity.Object.Actor == "" {
 				activity.Object.Actor = actor.Id
 			}
 

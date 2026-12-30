@@ -259,6 +259,17 @@ func main() {
 		log.Fatalf("FAIL: board rejected a standard Create with %d (must accept audience addresses)", createStatus)
 	}
 
+	actorCreateStatus, err := sendCreateWithActor(target)
+	if err != nil {
+		log.Fatal("FAIL: ", err)
+	}
+
+	log.Printf("CREATE_ACTOR_STATUS=%d", actorCreateStatus)
+
+	if actorCreateStatus < 200 || actorCreateStatus >= 300 {
+		log.Fatalf("FAIL: board rejected a standard Create whose Note carries an actor with %d", actorCreateStatus)
+	}
+
 	// Watch the delivery loop past its first retry tick (sleep + one minute)
 	// to prove the 202 above stopped the retries.
 	log.Println("watching for duplicate deliveries (~70s)")
@@ -871,6 +882,38 @@ func sendCreate(target string) (int, error) {
 		},
 		"type":   "Create",
 		"id":     actorID + "/create/" + acctName,
+		"actor":  actorID,
+		"to":     []string{"https://www.w3.org/ns/activitystreams#Public", target},
+		"cc":     []string{actorID + "/followers"},
+		"object": note,
+	}
+
+	return signedPostStatus(target+"/inbox", create)
+}
+
+// sendCreateWithActor delivers a Pleroma/litepub-shaped Create whose embedded
+// Note carries its own "actor" property set to the poster. The board must
+// still attribute the cached row to itself, otherwise the feed (which keys on
+// the receiving board IRI) drops the post.
+func sendCreateWithActor(target string) (int, error) {
+	note := map[string]interface{}{
+		"type":         "Note",
+		"id":           actorID + "/notes/actor-post-" + acctName,
+		"actor":        actorID,
+		"attributedTo": actorID,
+		"content":      "pleroma actor note from mitrafake",
+		"published":    time.Now().UTC().Format(time.RFC3339),
+		"to":           []string{"https://www.w3.org/ns/activitystreams#Public", target},
+		"cc":           []string{actorID + "/followers"},
+	}
+
+	create := map[string]interface{}{
+		"@context": []interface{}{
+			"https://www.w3.org/ns/activitystreams",
+			"https://w3id.org/security/v1",
+		},
+		"type":   "Create",
+		"id":     actorID + "/create/actor-" + acctName,
 		"actor":  actorID,
 		"to":     []string{"https://www.w3.org/ns/activitystreams#Public", target},
 		"cc":     []string{actorID + "/followers"},
