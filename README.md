@@ -62,6 +62,9 @@ and to fix errors reported by `go vet` and make your code better with
 
   `instancesummary:FChan is a federated image board instance.` Brief description of your instance.
 
+  `instanceversion:0.1.1` Optional software version reported by NodeInfo. If omitted, defaults to
+  `0.1.1`. Can also be set through `FCHAN_VERSION`.
+
 
   `dbhost:localhost`    Database host. Most likely leave as `localhost`.
 
@@ -109,11 +112,23 @@ in the new `peer` table) are delivered in a standards-compliant shape:
 - Rebroadcasts to standard-server followers go out as FEP-1b12 `Announce` of the note IRI
   instead of a redelivered `Create`.
 - Outgoing `Create`/`Follow`/`Accept`/`Reject`/`Announce` activities carry an `id`.
+- Answers addressed to remote actors carry AS2 `Mention` tags and visible mention markup.
+- `>>IRI` quote links are exported as AS2 `Link` tags with `mediaType`
+  `application/activity+json` and visible quote markup.
+- Board profile changes emit signed `Update` activities whose `object` is the board actor
+  document; incoming self-updates from remote actors refresh cached actor profiles.
 
 Inbound processing is lenient about common JSON-LD shapes (IRI strings where objects are
 expected, single values vs. arrays, object-form `attributedTo`, `icon`/`image`, etc.) and
 processes `Accept`, `Reject`, `Announce`, `Update` and `Undo` activities in board and shared
 inboxes — this works whether or not the flag is enabled.
+
+### Federation documentation
+
+FChannel-Server documents federation behavior in [`FEDERATION.md`](FEDERATION.md) and serves
+that same file at `/.well-known/federation` and `/FEDERATION.md`. NodeInfo 2.0 and 2.1 expose
+discovery links, software metadata, usage counts, and feature flags intended to match
+[FEP-0151](https://codeberg.org/fediverse/fep/src/branch/main/fep/0151/fep-0151.md).
 
 Related fixes shipped with this work:
 
@@ -128,7 +143,9 @@ Related fixes shipped with this work:
 - Webfinger replies use `application/jrd+json`, accept `application/activity+json` and
   `application/ld+json` self-links when resolving remote actors, and emit an exact
   `acct:board@instance` subject.
-- NodeInfo no longer returns HTTP 500 on a freshly initialized database.
+- NodeInfo no longer returns HTTP 500 on a freshly initialized database, uses
+  `application/jrd+json` for discovery, publishes standard `usage.users` counts, and keeps
+  nonstandard instance metadata under `metadata.node`.
 - New database objects, applied automatically at startup: `follower.activityid` column and
   the `peer` table (peer software detection).
 

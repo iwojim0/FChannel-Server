@@ -111,6 +111,10 @@ func main() {
 	app.Get("/.well-known/nodeinfo", routes.NodeInfoDiscover)
 	app.Get("/nodeinfo/:version", routes.NodeInfo)
 
+	// FEP-67ff federation document
+	app.Get("/.well-known/federation", routes.FederationDocument)
+	app.Get("/FEDERATION.md", routes.FederationDocument)
+
 	// API routes
 	app.Get("/api/media", routes.Media)
 

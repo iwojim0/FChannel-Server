@@ -14,6 +14,13 @@ var TP = GetConfigValue("instancetp", "")
 var Domain = TP + "" + GetConfigValue("instance", "")
 var InstanceName = GetConfigValue("instancename", "")
 var InstanceSummary = GetConfigValue("instancesummary", "")
+var InstanceVersion = func() string {
+	if value := os.Getenv("FCHAN_VERSION"); value != "" {
+		return value
+	}
+
+	return GetConfigValue("instanceversion", "0.1.1")
+}()
 var SiteEmail = GetConfigValue("emailaddress", "")      //contact@fchan.xyz
 var SiteEmailUsername = GetConfigValue("emailuser", "") //contact@fchan.xyz
 var SiteEmailPassword = GetConfigValue("emailpass", "")

@@ -85,4 +85,8 @@ done
 
 wget -q -O- "http://127.0.0.1:3010/.well-known/webfinger?resource=acct:board-a@localhost:3010" | head -c 200
 echo
+
+wget -q -O- http://127.0.0.1:3010/nodeinfo/2.0.json | grep -q '"name":"fchan"' || { log "nodeinfo software name missing"; tail -5 /tmp/fchan-a.log; exit 1; }
+wget -q -O- http://127.0.0.1:3010/.well-known/federation | grep -q 'FEP-67ff' || { log "FEDERATION.md not served"; tail -5 /tmp/fchan-a.log; exit 1; }
+
 log "onebox ready"

@@ -3,6 +3,10 @@ instanceport:3000
 instancename:FChan
 instancesummary:FChan is a federated image board instance.
 
+## Optional version reported by NodeInfo. If omitted, the server defaults to 0.1.1.
+## The FCHAN_VERSION environment variable overrides this value.
+instanceversion:0.1.1
+
 ## For `instancetp` if you plan to support https
 ## make sure you setup the ssl certs before running the server initially
 ## do not start with http:// and then switch to https://
