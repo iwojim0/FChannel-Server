@@ -311,7 +311,7 @@ func AddInstanceToIndexDB(actor string) error {
 	}
 
 	var alreadyIndex = false
-	for _, e := range followers.Items {
+	for _, e := range followers.Entries() {
 		if e.Id == nActor.Id {
 			alreadyIndex = true
 		}

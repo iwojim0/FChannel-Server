@@ -676,7 +676,7 @@ func (actor Actor) GetFollowFromName(name string) ([]string, error) {
 
 	re := regexp.MustCompile("\\w+?$")
 
-	for _, e := range follow.Items {
+	for _, e := range follow.Entries() {
 		if re.FindString(e.Id) == name {
 			followingActors = append(followingActors, e.Id)
 		}

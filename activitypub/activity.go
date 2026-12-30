@@ -62,7 +62,7 @@ func (activity Activity) AutoSubscribeBack() {
 
 	alreadyFollow := false
 
-	for _, e := range remoteActorFollowingCol.Items {
+	for _, e := range remoteActorFollowingCol.Entries() {
 		if e.Id == activity.Actor.Id {
 			alreadyFollow = true
 		}
@@ -131,7 +131,7 @@ func (activity Activity) AddFollowersTo() (Activity, error) {
 			}
 
 			// get followers of activity actor followers
-			for _, j := range bFollowers.Items {
+			for _, j := range bFollowers.Entries() {
 				jEntry := j.Id
 
 				if j.Actor != "" && j.Actor != j.Id {
@@ -439,7 +439,7 @@ func (activity Activity) SetActorFollowing() (Activity, error) {
 
 	alreadyFollower := false
 
-	for _, e := range remoteActorFollowerCol.Items {
+	for _, e := range remoteActorFollowerCol.Entries() {
 		if e.Id == activity.Object.Actor {
 			alreadyFollower = true
 		}

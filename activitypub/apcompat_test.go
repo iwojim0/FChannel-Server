@@ -440,6 +440,32 @@ func TestCollectionParsesMastodonFollowerPage(t *testing.T) {
 	}
 }
 
+// TestSocialCollectionReadableViaEntries guards the manage/admin UI regression:
+// the following/followers collections are served as AS2 OrderedCollections with
+// orderedItems, so consumers must read them through Entries(), not the legacy
+// Items field, or the subscribed/followers lists render empty.
+func TestSocialCollectionReadableViaEntries(t *testing.T) {
+	page := []byte(`{"@context":["https://www.w3.org/ns/activitystreams","https://w3id.org/security/v1"],"id":"http://localhost:3010/board-c/following","type":"OrderedCollection","totalItems":2,"orderedItems":["http://localhost:3020/board-d","http://localhost:3030/board-e"]}`)
+
+	var coll Collection
+	if err := json.Unmarshal(page, &coll); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(coll.Items) != 0 {
+		t.Fatalf("expected legacy Items to be empty for standard dialect, got %+v", coll.Items)
+	}
+
+	entries := coll.Entries()
+	if len(entries) != 2 {
+		t.Fatalf("Entries() lost orderedItems dialect: %+v", entries)
+	}
+
+	if entries[0].Id != "http://localhost:3020/board-d" || entries[1].Id != "http://localhost:3030/board-e" {
+		t.Fatalf("unexpected entries: %+v", entries)
+	}
+}
+
 func TestCollectionKeepsActorObject(t *testing.T) {
 	doc := []byte(`{"@context":"https://www.w3.org/ns/activitystreams","type":"OrderedCollection","actor":{"type":"Service","id":"http://localhost:8081/fedi","name":"fedi"},"totalItems":1}`)
 

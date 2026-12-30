@@ -103,18 +103,17 @@ func AdminIndex(ctx *fiber.Ctx) error {
 		return util.MakeError(err, "AdminIndex")
 	}
 
-	reqActivity := activitypub.Activity{Id: actor.Following}
-	follow, _ := reqActivity.GetCollection()
-	follower, _ := reqActivity.GetCollection()
+	followObjs, _ := actor.GetFollowing()
+	followerObjs, _ := actor.GetFollower()
 
 	var following []string
 	var followers []string
 
-	for _, e := range follow.Items {
+	for _, e := range followObjs {
 		following = append(following, e.Id)
 	}
 
-	for _, e := range follower.Items {
+	for _, e := range followerObjs {
 		followers = append(followers, e.Id)
 	}
 
@@ -256,20 +255,17 @@ func AdminActorIndex(ctx *fiber.Ctx) error {
 		return ctx.Render("verify", fiber.Map{"key": config.Key})
 	}
 
-	reqActivity := activitypub.Activity{Id: actor.Following}
-	follow, _ := reqActivity.GetCollection()
-
-	reqActivity.Id = actor.Followers
-	follower, _ := reqActivity.GetCollection()
+	followObjs, _ := actor.GetFollowing()
+	followerObjs, _ := actor.GetFollower()
 
 	var following []string
 	var followers []string
 
-	for _, e := range follow.Items {
+	for _, e := range followObjs {
 		following = append(following, e.Id)
 	}
 
-	for _, e := range follower.Items {
+	for _, e := range followerObjs {
 		followers = append(followers, e.Id)
 	}
 
