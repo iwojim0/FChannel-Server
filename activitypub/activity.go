@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -534,23 +535,28 @@ func (activity Activity) MakeRequestInbox() error {
 		name, instance := GetActorAndInstance(inbox)
 
 		if name != "overboard" {
-			go func(target string, inbox string, activity Activity) error {
-				var status int
-				var try int
-
+			go func(target string, inbox string, activity Activity) {
 				standard := UseStandardFormat(target)
 
-				for try != 5 && !DeliverSucceeded(status) {
-					time.Sleep(time.Duration(try) * time.Minute)
+				const maxAttempts = 5
+
+				for try := 0; try < maxAttempts; try++ {
+					if try > 0 {
+						// Linear backoff between retries so a slow or
+						// temporarily rejecting peer is not hammered.
+						time.Sleep(time.Duration(try) * time.Minute)
+					}
 
 					j, err := marshalActivityFor(activity, standard)
 					if err != nil {
-						return util.MakeError(err, "MakeRequest")
+						config.Log.Printf("deliver %s: cannot serialize activity, giving up: %v", inbox, err)
+						return
 					}
 
 					req, err := http.NewRequest("POST", inbox, bytes.NewBuffer(j))
 					if err != nil {
-						return util.MakeError(err, "MakeRequest")
+						config.Log.Printf("deliver %s: cannot build request, giving up: %v", inbox, err)
+						return
 					}
 
 					date := SignatureDate()
@@ -562,7 +568,8 @@ func (activity Activity) MakeRequestInbox() error {
 					encSig, err := activity.Actor.ActivitySign(sig)
 
 					if err != nil {
-						return util.MakeError(err, "MakeRequest")
+						config.Log.Printf("deliver %s: signing failed, giving up: %v", inbox, err)
+						return
 					}
 
 					if config.ApDebug {
@@ -571,33 +578,42 @@ func (activity Activity) MakeRequestInbox() error {
 
 					signature := fmt.Sprintf("keyId=\"%s\",headers=\"(request-target) host date digest\",signature=\"%s\"", activity.Actor.PublicKey.Id, encSig)
 
+					req.Header.Set("User-Agent", "FChannel/"+config.InstanceName)
 					req.Header.Set("Content-Type", config.ActivityStreams)
 					req.Header.Set("Date", date)
 					req.Header.Set("Digest", digest)
 					req.Header.Set("Signature", signature)
 					req.Host = instance
 
-					resp, err := util.RouteProxy(req)
+					resp, err := deliveryClient(req).Do(req)
 
 					if err != nil {
 						if config.ApDebug {
 							config.Log.Printf("APDEBUG deliver %s attempt %d error: %v", inbox, try, err)
 						}
-						try += 1
 						continue
 					}
 
+					status := resp.StatusCode
 					resp.Body.Close()
-					status = resp.StatusCode
 
 					if config.ApDebug {
 						config.Log.Printf("APDEBUG deliver %s attempt %d standard=%v status %d", inbox, try, standard, status)
 					}
 
-					try += 1
+					if DeliverSucceeded(status) {
+						return
+					}
+
+					// A non-retryable answer (client error or redirect) is a
+					// permanent delivery failure; retrying only burns the peer.
+					if !shouldRetryDelivery(status) {
+						config.Log.Printf("deliver %s: peer answered %d, not retrying", inbox, status)
+						return
+					}
 				}
 
-				return nil
+				config.Log.Printf("deliver %s: exhausted %d attempts", inbox, maxAttempts)
 
 			}(e, inbox, activity)
 		}
@@ -606,6 +622,43 @@ func (activity Activity) MakeRequestInbox() error {
 	}
 
 	return nil
+}
+
+// deliveryClient builds a client for inbox POST deliveries. It never follows
+// redirects: a 3xx would re-POST the activity to a new target while the
+// (request-target)/host/digest signature was computed for the original inbox,
+// so the redirect either fails verification or silently leaks the signed
+// payload to an attacker-chosen host. A 3xx is surfaced as a delivery failure.
+func deliveryClient(req *http.Request) *http.Client {
+	client := &http.Client{Timeout: 60 * time.Second}
+
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+
+	if util.GetPathProxyType(req.URL.Host) == "tor" {
+		if torURL, err := url.Parse(config.TorProxy); err == nil {
+			client.Transport = &http.Transport{Proxy: http.ProxyURL(torURL)}
+		}
+	}
+
+	return client
+}
+
+// shouldRetryDelivery classifies an inbox response. Only transient conditions
+// (server errors, rate limiting, request timeouts) are worth retrying; client
+// errors and redirects are permanent and repeated attempts only burn the peer.
+func shouldRetryDelivery(status int) bool {
+	switch status {
+	case http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return true
+	}
+
+	if status >= 500 {
+		return true
+	}
+
+	return false
 }
 
 func (activity Activity) MakeRequestOutbox() error {

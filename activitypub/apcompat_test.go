@@ -1370,6 +1370,68 @@ func TestVerifyFetchedAPID(t *testing.T) {
 	}
 }
 
+func TestShouldRetryDeliveryClassifiesInboxResponses(t *testing.T) {
+	cases := map[int]bool{
+		// transient: worth retrying
+		http.StatusInternalServerError:    true,
+		http.StatusBadGateway:             true,
+		http.StatusServiceUnavailable:     true,
+		http.StatusTooManyRequests:        true,
+		http.StatusRequestTimeout:         true,
+		// permanent or success: do not retry
+		http.StatusOK:                  false,
+		http.StatusAccepted:            false,
+		http.StatusMovedPermanently:    false,
+		http.StatusFound:               false,
+		http.StatusBadRequest:          false,
+		http.StatusForbidden:           false,
+		http.StatusNotFound:            false,
+		http.StatusGone:                false,
+	}
+
+	for status, want := range cases {
+		if got := shouldRetryDelivery(status); got != want {
+			t.Errorf("shouldRetryDelivery(%d) = %v, want %v", status, got, want)
+		}
+	}
+}
+
+func TestDeliveryClientDoesNotFollowRedirects(t *testing.T) {
+	var inboxHits int
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect":
+			http.Redirect(w, r, "/inbox", http.StatusFound)
+		case "/inbox":
+			inboxHits++
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer target.Close()
+
+	req, err := http.NewRequest("POST", target.URL+"/redirect", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := deliveryClient(req).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("expected the 3xx to be surfaced to the caller, got %d", resp.StatusCode)
+	}
+
+	if inboxHits != 0 {
+		t.Fatalf("delivery client followed a redirect and re-POSTed to the inbox (%d hits)", inboxHits)
+	}
+}
+
 func contextIncludesSecurity(raw interface{}) bool {
 	values, ok := raw.([]interface{})
 	if !ok || len(values) < 2 {
