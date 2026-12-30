@@ -382,6 +382,12 @@ func AdminEditSummary(ctx *fiber.Ctx) error {
 		return util.MakeError(err, "AdminEditSummary")
 	}
 
+	if updated, err := activitypub.GetActorFromDB(actor.Id); err == nil && updated.Id != "" {
+		if err := updated.SendActorUpdate(); err != nil {
+			config.Log.Printf("actor update for %s: %v", updated.Id, err)
+		}
+	}
+
 	var redirect string
 	if actor.Name != "main" {
 		redirect = actor.Name

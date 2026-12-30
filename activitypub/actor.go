@@ -1053,6 +1053,54 @@ func (actor Actor) SetAutoSubscribe() error {
 	return util.MakeError(err, "SetAutoSubscribe")
 }
 
+func (actor Actor) SendActorUpdate() error {
+	if config.DB == nil {
+		return nil
+	}
+
+	nActor, err := GetActorFromDB(actor.Id)
+
+	if err != nil || nActor.Id == "" {
+		return util.MakeError(err, "SendActorUpdate")
+	}
+
+	followers, err := nActor.GetFollower()
+
+	if err != nil {
+		return util.MakeError(err, "SendActorUpdate")
+	}
+
+	var to []string
+
+	for _, e := range followers {
+		if e.Id == "" || e.Id == nActor.Id || IsNonActorAddress(e.Id) {
+			continue
+		}
+
+		to = append(to, e.Id)
+	}
+
+	if len(to) == 0 {
+		return nil
+	}
+
+	activity := Activity{}
+	activity.AtContext.Context = "https://www.w3.org/ns/activitystreams"
+	activity.Type = "Update"
+	activity.Id = RandomActivityID(nActor.Id)
+	activity.Actor = &nActor
+	activity.To = to
+	activity.Published = time.Now().UTC()
+	activity.Object = ObjectBase{
+		Type:    nActor.Type,
+		Id:      nActor.Id,
+		Name:    nActor.Name,
+		Summary: nActor.Summary,
+	}
+
+	return activity.MakeRequestInbox()
+}
+
 func (actor Actor) SendToFollowers(activity Activity) error {
 	followers, err := actor.GetFollower()
 

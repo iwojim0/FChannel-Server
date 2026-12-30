@@ -153,7 +153,11 @@ func ActorInboxActivity(ctx *fiber.Ctx) error {
 
 		break
 	case "Update":
-		if err := activity.ProcessInboxUpdate(); err != nil {
+		if updated, ok := activity.ActorUpdateFromJson(ctx.Body()); ok {
+			if err := activity.ProcessInboxActorUpdate(updated); err != nil {
+				config.Log.Printf("actor Update processing: %v", err)
+			}
+		} else if err := activity.ProcessInboxUpdate(); err != nil {
 			config.Log.Printf("Update processing: %v", err)
 		}
 

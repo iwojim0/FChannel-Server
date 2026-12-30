@@ -1467,6 +1467,211 @@ func TestStandardActorDocumentAdvertisesMembers(t *testing.T) {
 	}
 }
 
+func TestStandardActorUpdateEmbedsActorDocument(t *testing.T) {
+	actor := Actor{
+		Type:              "Person",
+		Id:                "https://remote.example/users/alice",
+		Name:              "Alice",
+		PreferredUsername: "alice",
+		Summary:           "updated profile",
+		Inbox:             "https://remote.example/users/alice/inbox",
+		Outbox:            "https://remote.example/users/alice/outbox",
+		Followers:         "https://remote.example/users/alice/followers",
+	}
+	actor.PublicKey = PublicKeyPem{
+		Id:           actor.Id + "#main-key",
+		Owner:        actor.Id,
+		PublicKeyPem: "-----BEGIN PUBLIC KEY-----",
+	}
+
+	act := Activity{}
+	act.AtContext.Context = "https://www.w3.org/ns/activitystreams"
+	act.Type = "Update"
+	act.Id = "https://remote.example/activities/update/1"
+	act.Actor = &actor
+	act.To = []string{actor.Followers}
+	act.Object = ObjectBase{Type: actor.Type, Id: actor.Id, Name: actor.Name, Summary: actor.Summary}
+
+	out, err := marshalActivityFor(act, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var doc map[string]interface{}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	if doc["actor"] != actor.Id {
+		t.Fatalf("standard actor update must address the actor by IRI: %+v", doc["actor"])
+	}
+
+	obj, ok := doc["object"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("actor Update object must be an actor document, got %T", doc["object"])
+	}
+
+	if obj["type"] != "Person" || obj["id"] != actor.Id || obj["summary"] != "updated profile" {
+		t.Fatalf("actor document fields lost: %+v", obj)
+	}
+
+	if obj["preferredUsername"] != "alice" {
+		t.Fatalf("preferredUsername lost: %+v", obj)
+	}
+
+	if !contextIncludesSecurity(doc["@context"]) {
+		t.Fatalf("standard actor update context must include security/v1: %+v", doc["@context"])
+	}
+
+	if !LooksStandardActivity(out) {
+		t.Fatal("standard actor update should be recognized as standard activity")
+	}
+}
+
+func TestLegacyActorUpdateKeepsLegacyShape(t *testing.T) {
+	actor := Actor{
+		Type:      "Group",
+		Id:        "http://localhost:8081/actor/4",
+		Name:      "board",
+		Summary:   "updated",
+		Inbox:     "http://localhost:8081/actor/4/inbox",
+		Outbox:    "http://localhost:8081/actor/4/outbox",
+		Followers: "http://localhost:8081/actor/4/followers",
+	}
+	actor.PublicKey = PublicKeyPem{Id: actor.Id + "#main-key", Owner: actor.Id}
+
+	act := Activity{}
+	act.AtContext.Context = "https://www.w3.org/ns/activitystreams"
+	act.Type = "Update"
+	act.Actor = &actor
+	act.To = []string{actor.Followers}
+	act.Object = ObjectBase{Type: actor.Type, Id: actor.Id, Summary: actor.Summary}
+
+	out, err := marshalActivityFor(act, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var doc map[string]interface{}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	if doc["@context"] != "https://www.w3.org/ns/activitystreams" {
+		t.Fatalf("legacy actor update must use a string context: %+v", doc["@context"])
+	}
+
+	if _, ok := doc["actor"].(map[string]interface{}); !ok {
+		t.Fatalf("legacy actor update must embed the actor object: %+v", doc["actor"])
+	}
+
+	obj, ok := doc["object"].(map[string]interface{})
+	if !ok || obj["summary"] != "updated" {
+		t.Fatalf("legacy actor update lost the actor document: %+v", doc["object"])
+	}
+
+	if LooksStandardActivity(out) {
+		t.Fatal("legacy actor update must not look like a standard activity")
+	}
+}
+
+func TestIncomingActorUpdateRefreshesActorCache(t *testing.T) {
+	key := "alice@remote.example"
+
+	old, hadOld := ActorCache[key]
+	ActorCache[key] = Actor{
+		Id:                "https://remote.example/users/alice",
+		Type:              "Person",
+		Inbox:             "https://remote.example/users/alice/inbox",
+		PublicKey:         PublicKeyPem{Id: "https://remote.example/users/alice#main-key", PublicKeyPem: "old key"},
+		PreferredUsername: "alice",
+		Summary:           "old summary",
+	}
+
+	defer func() {
+		if hadOld {
+			ActorCache[key] = old
+		} else {
+			delete(ActorCache, key)
+		}
+	}()
+
+	body := []byte(`{
+	  "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
+	  "type": "Update",
+	  "id": "https://remote.example/activities/update/1",
+	  "actor": "https://remote.example/users/alice",
+	  "to": ["https://remote.example/users/alice/followers"],
+	  "object": {
+	    "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
+	    "type": "Person",
+	    "id": "https://remote.example/users/alice",
+	    "name": "Alice",
+	    "summary": "new summary",
+	    "preferredUsername": "alice",
+	    "inbox": "https://remote.example/users/alice/inbox",
+	    "endpoints": {"sharedInbox": "https://remote.example/inbox"}
+	  }
+	}`)
+
+	activity := Activity{
+		Type:   "Update",
+		Actor:  &Actor{Id: "https://remote.example/users/alice"},
+		Object: ObjectBase{Type: "Person", Id: "https://remote.example/users/alice"},
+	}
+
+	updated, ok := activity.ActorUpdateFromJson(body)
+	if !ok {
+		t.Fatal("incoming actor Update was not recognized")
+	}
+
+	if updated.Summary != "new summary" {
+		t.Fatalf("updated actor summary missing: %+v", updated)
+	}
+
+	if err := activity.ProcessInboxActorUpdate(updated); err != nil {
+		t.Fatal(err)
+	}
+
+	cached := ActorCache[key]
+
+	if cached.Summary != "new summary" {
+		t.Fatalf("actor cache summary was not refreshed: %+v", cached)
+	}
+
+	if cached.PublicKey.PublicKeyPem != "old key" {
+		t.Fatalf("actor cache public key should survive a partial update: %+v", cached.PublicKey)
+	}
+
+	if cached.Endpoints == nil || cached.Endpoints.SharedInbox != "https://remote.example/inbox" {
+		t.Fatalf("actor cache endpoints were not refreshed: %+v", cached.Endpoints)
+	}
+}
+
+func TestIncomingActorUpdateRejectsForeignActor(t *testing.T) {
+	body := []byte(`{
+	  "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
+	  "type": "Update",
+	  "id": "https://remote.example/activities/update/1",
+	  "actor": "https://remote.example/users/alice",
+	  "object": {
+	    "type": "Person",
+	    "id": "https://remote.example/users/bob",
+	    "summary": "nope"
+	  }
+	}`)
+
+	activity := Activity{
+		Type:   "Update",
+		Actor:  &Actor{Id: "https://remote.example/users/alice"},
+		Object: ObjectBase{Type: "Person", Id: "https://remote.example/users/bob"},
+	}
+
+	if _, ok := activity.ActorUpdateFromJson(body); ok {
+		t.Fatal("actor Update must only update the signing actor")
+	}
+}
+
 func TestStandardMembersCollectionUsesHasMember(t *testing.T) {
 	actor := Actor{Id: "http://localhost/fedi"}
 

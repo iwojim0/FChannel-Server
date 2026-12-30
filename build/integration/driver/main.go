@@ -21,11 +21,12 @@ import (
 )
 
 func main() {
-	cmd := flag.String("cmd", "follow", "follow|post|quote|form|announce|unannounce|grouprepost|undorepost|mention")
+	cmd := flag.String("cmd", "follow", "follow|post|quote|form|announce|unannounce|grouprepost|undorepost|mention|actorupdate")
 	me := flag.String("me", "", "local board name")
 	target := flag.String("target", "", "remote actor id (follow) / note id (announce, unannounce, grouprepost, undorepost)")
 	to := flag.String("to", "", "comma separated recipients (announce) / group IRI (grouprepost, undorepost)")
 	attach := flag.String("attach", "", "media href to attach to a post")
+	summary := flag.String("summary", "", "actor summary for actorupdate")
 	flag.Parse()
 
 	if *me == "" {
@@ -600,6 +601,23 @@ func main() {
 		}
 
 		log.Println("MENTION_OK", mentionID, "parent", parent)
+
+	case "actorupdate":
+		if *summary == "" {
+			log.Fatal("missing -summary")
+		}
+
+		if _, err := config.DB.Exec("update actor set summary=$1 where id=$2", *summary, actor.Id); err != nil {
+			log.Fatal(err)
+		}
+
+		if err := actor.SendActorUpdate(); err != nil {
+			log.Fatal(err)
+		}
+
+		log.Println("actor update sent:", actor.Id, *summary)
+
+		time.Sleep(2 * time.Second)
 
 	case "announce":
 		if *target == "" {

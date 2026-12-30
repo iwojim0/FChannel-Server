@@ -26,6 +26,18 @@ sleep 10
 echo "=== A follower (expect board-c <- board-d) ==="
 psql -h localhost -p 5433 -U postgres -d fchan -c "select id,follower from follower"
 
+# C changes its profile; delivery to D must be an actor Update and B must
+# refresh the cached remote actor profile.
+cd /tmp/fchan-a && ./build/integration/driver-bin -cmd actorupdate -me board-c -summary "updated board-c summary"
+sleep 10
+echo "=== B actor update processing ==="
+if grep -q 'actor update received for http://localhost:3010/board-c' /tmp/fchan-b.log; then
+  echo "ACTOR_UPDATE_OK"
+else
+  echo "ACTOR_UPDATE_MISSING"
+  exit 1
+fi
+
 # C posts; delivery to D must go as standard Announce (object IRI)
 cd /tmp/fchan-a && ./build/integration/driver-bin -cmd post -me board-c > /tmp/fchan-post.out 2>&1
 sleep 12

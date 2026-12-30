@@ -234,6 +234,10 @@ func (activity Activity) ProcessInboxUpdate() error {
 		return nil
 	}
 
+	if isActorObjectType(obj.Type) && obj.Id == activity.Actor.Id {
+		return nil
+	}
+
 	if local, _ := activity.Actor.IsLocal(); local {
 		return nil
 	}
@@ -268,6 +272,181 @@ func (activity Activity) ProcessInboxUpdate() error {
 
 		break
 	}
+
+	return nil
+}
+
+func actorFromRawObject(raw json.RawMessage) Actor {
+	if len(raw) == 0 {
+		return Actor{}
+	}
+
+	var generic interface{}
+
+	if err := json.Unmarshal(raw, &generic); err != nil {
+		return Actor{}
+	}
+
+	if id, ok := generic.(string); ok {
+		return Actor{Id: id}
+	}
+
+	fields, ok := generic.(map[string]interface{})
+
+	if !ok {
+		return Actor{}
+	}
+
+	var updated Actor
+
+	decode := func(key string, target interface{}) {
+		if value, ok := fields[key]; ok {
+			encoded, err := json.Marshal(value)
+			if err == nil {
+				json.Unmarshal(encoded, target)
+			}
+		}
+	}
+
+	decode("type", &updated.Type)
+	decode("id", &updated.Id)
+	decode("inbox", &updated.Inbox)
+	decode("outbox", &updated.Outbox)
+	decode("following", &updated.Following)
+	decode("followers", &updated.Followers)
+	decode("name", &updated.Name)
+	decode("preferredUsername", &updated.PreferredUsername)
+	decode("summary", &updated.Summary)
+	decode("restricted", &updated.Restricted)
+	decode("publicKey", &updated.PublicKey)
+	decode("endpoints", &updated.Endpoints)
+
+	return updated
+}
+
+// ActorUpdateFromJson extracts the updated actor from an incoming
+// Update(Actor) activity. The parsed Activity keeps only ObjectBase fields,
+// while actor documents carry inbox/endpoints/publicKey data in the raw object,
+// so the raw body is required for a faithful profile refresh.
+func (activity Activity) ActorUpdateFromJson(body []byte) (Actor, bool) {
+	if activity.Type != "Update" || activity.Actor == nil || activity.Actor.Id == "" || activity.Object.Id == "" {
+		return Actor{}, false
+	}
+
+	if !isActorObjectType(activity.Object.Type) {
+		return Actor{}, false
+	}
+
+	var raw ActivityRaw
+
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return Actor{}, false
+	}
+
+	updated := actorFromRawObject(raw.ObjectRaw)
+
+	if updated.Id == "" {
+		updated.Id = activity.Object.Id
+	}
+
+	if updated.Type == "" {
+		updated.Type = activity.Object.Type
+	}
+
+	if updated.Name == "" {
+		updated.Name = activity.Object.Name
+	}
+
+	if updated.Summary == "" {
+		updated.Summary = activity.Object.Summary
+	}
+
+	if updated.Id != activity.Actor.Id || !isActorObjectType(updated.Type) {
+		return Actor{}, false
+	}
+
+	return updated, true
+}
+
+// ProcessInboxActorUpdate refreshes the cached profile of a remote actor that
+// announced an Update for itself. Local actor rows are owned by this instance
+// and are never rewritten by remote profile updates.
+func (activity Activity) ProcessInboxActorUpdate(updated Actor) error {
+	if activity.Actor == nil || updated.Id == "" || updated.Id != activity.Actor.Id {
+		return nil
+	}
+
+	if !isActorObjectType(updated.Type) {
+		return nil
+	}
+
+	if config.Domain != "" && (updated.Id == config.Domain || strings.HasPrefix(updated.Id, config.Domain+"/")) {
+		return nil
+	}
+
+	name, instance := GetActorAndInstance(updated.Id)
+
+	if name == "" || instance == "" {
+		return nil
+	}
+
+	key := name + "@" + instance
+	merged := updated
+
+	if existing, ok := ActorCache[key]; ok && existing.Id != "" {
+		if merged.Type == "" {
+			merged.Type = existing.Type
+		}
+
+		if merged.Inbox == "" {
+			merged.Inbox = existing.Inbox
+		}
+
+		if merged.Outbox == "" {
+			merged.Outbox = existing.Outbox
+		}
+
+		if merged.Following == "" {
+			merged.Following = existing.Following
+		}
+
+		if merged.Followers == "" {
+			merged.Followers = existing.Followers
+		}
+
+		if merged.Name == "" {
+			merged.Name = existing.Name
+		}
+
+		if merged.PreferredUsername == "" {
+			merged.PreferredUsername = existing.PreferredUsername
+		}
+
+		if merged.Summary == "" {
+			merged.Summary = existing.Summary
+		}
+
+		if merged.Endpoints == nil {
+			merged.Endpoints = existing.Endpoints
+		} else if existing.Endpoints != nil && merged.Endpoints.SharedInbox == "" {
+			merged.Endpoints.SharedInbox = existing.Endpoints.SharedInbox
+		}
+
+		if merged.PublicKey.Id == "" && merged.PublicKey.PublicKeyPem == "" {
+			merged.PublicKey = existing.PublicKey
+		}
+
+		if !merged.Restricted {
+			merged.Restricted = existing.Restricted
+		}
+	}
+
+	if !merged.IsActorDocument() {
+		return nil
+	}
+
+	ActorCache[key] = merged
+	config.Log.Printf("actor update received for %s", updated.Id)
 
 	return nil
 }

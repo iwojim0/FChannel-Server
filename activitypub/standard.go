@@ -185,12 +185,104 @@ func LooksStandardActivity(body []byte) bool {
 	return false
 }
 
+func isActorObjectType(objectType string) bool {
+	switch objectType {
+	case "Application", "Group", "Organization", "Person", "Service", "OnlineAccount":
+		return true
+	default:
+		return false
+	}
+}
+
+func sanitizeActorForPublicAP(actor Actor) Actor {
+	actor.AuthRequirement = nil
+	return actor
+}
+
+func actorUpdateDocumentActor(activity Activity) (Actor, bool) {
+	if activity.Type != "Update" || activity.Actor == nil || activity.Actor.Id == "" || activity.Object.Id != activity.Actor.Id {
+		return Actor{}, false
+	}
+
+	if !isActorObjectType(activity.Object.Type) && !activity.Actor.IsActorDocument() {
+		return Actor{}, false
+	}
+
+	updated := sanitizeActorForPublicAP(*activity.Actor)
+
+	if updated.Id == "" {
+		updated.Id = activity.Object.Id
+	}
+
+	if updated.Type == "" {
+		updated.Type = activity.Object.Type
+	}
+
+	if updated.Name == "" {
+		updated.Name = activity.Object.Name
+	}
+
+	if updated.Summary == "" {
+		updated.Summary = activity.Object.Summary
+	}
+
+	if updated.Id == "" || !isActorObjectType(updated.Type) {
+		return Actor{}, false
+	}
+
+	return updated, true
+}
+
+func actorUpdateDocument(activity Activity, updated Actor, standard bool) map[string]interface{} {
+	doc := map[string]interface{}{
+		"type": activity.Type,
+	}
+
+	if standard {
+		doc["@context"] = standardContext()
+	} else {
+		doc["@context"] = "https://www.w3.org/ns/activitystreams"
+	}
+
+	if activity.Id != "" {
+		doc["id"] = activity.Id
+	}
+
+	if !activity.Published.IsZero() {
+		doc["published"] = activity.Published
+	}
+
+	if activity.Actor != nil && activity.Actor.Id != "" {
+		if standard {
+			doc["actor"] = activity.Actor.Id
+		} else {
+			doc["actor"] = StandardActorDocument(updated)
+		}
+	}
+
+	if len(activity.To) > 0 {
+		doc["to"] = activity.To
+	}
+
+	if len(activity.Cc) > 0 {
+		doc["cc"] = activity.Cc
+	}
+
+	doc["object"] = StandardActorDocument(updated)
+
+	return doc
+}
+
 // marshalActivityFor serializes an activity for delivery. The legacy
 // representation is byte-identical to the historical FChannel format; the
 // standard representation follows AS2/ActivityPub expectations (object IRI
 // for Follow, embedded Follow for Accept/Reject, actor/attributedTo as IRIs).
 func marshalActivityFor(activity Activity, standard bool) ([]byte, error) {
 	activity = sanitizeActivityForPublicAP(activity)
+
+	if updated, ok := actorUpdateDocumentActor(activity); ok {
+		return json.MarshalIndent(actorUpdateDocument(activity, updated, standard), "", "\t")
+	}
 
 	if !standard {
 		return json.MarshalIndent(activity, "", "\t")
