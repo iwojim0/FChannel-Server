@@ -210,3 +210,56 @@ func isMention(classProperty string) bool {
 
 	return false
 }
+
+// MentionTag builds the anonymous AS2 object Mastodon/Mitra-style servers expect
+// in object.tag when a post addresses a remote actor.
+func MentionTag(actorID string) ObjectBase {
+	return ObjectBase{
+		Type: "Mention",
+		Href: actorID,
+		Name: MentionName(actorID),
+	}
+}
+
+// AddMentionTag records a Mention tag when obj will be delivered to actorID.
+func AddMentionTag(obj ObjectBase, actorID string) ObjectBase {
+	if !mentionableActorID(actorID) || hasMentionTag(obj, actorID) {
+		return obj
+	}
+
+	obj.Tag = append(obj.Tag, MentionTag(actorID))
+
+	return obj
+}
+
+// MentionName derives an acct-like label from an actor IRI. It never performs
+// network work; if a preferredUsername was already resolved it is used,
+// otherwise the handle is read from the IRI shape itself.
+func MentionName(actorID string) string {
+	if actorID == "" {
+		return ""
+	}
+
+	actor, instance := GetActorAndInstance(actorID)
+
+	if actor != "" && instance != "" {
+		key := actor + "@" + instance
+		if cached, ok := ActorCache[key]; ok && cached.PreferredUsername != "" {
+			return "@" + cached.PreferredUsername + "@" + instance
+		}
+
+		return "@" + actor + "@" + instance
+	}
+
+	return actorID
+}
+
+func hasMentionTag(obj ObjectBase, actorID string) bool {
+	for _, tag := range obj.Tag {
+		if tag.Type == "Mention" && tag.Href == actorID {
+			return true
+		}
+	}
+
+	return false
+}

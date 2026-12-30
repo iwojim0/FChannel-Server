@@ -58,6 +58,12 @@ var (
 	// 404 for the note IRI and deliver nothing at all.
 	formReplyOK int
 
+	// Board answers that carry a proper Mention tag and visible mention markup.
+	// Mastodon/Pleroma-style servers may accept addressing-only deliveries but
+	// do not surface them as replies/mentions without this AS2 mention shape.
+	replyMentionOK int
+	formMentionOK  int
+
 	// Board deliveries whose Note carried paragraph markup: FChannel must
 	// export its plain-text content as HTML for Mastodon/Mitra readers.
 	contentHTML int
@@ -291,9 +297,11 @@ func main() {
 		stateMu.Lock()
 		answered := replyAuthorOK
 		formed := formReplyOK
+		mentions := replyMentionOK
+		formedMentions := formMentionOK
 		stateMu.Unlock()
 
-		if answered > 0 && formed > 0 {
+		if answered > 0 && formed > 0 && mentions > 0 && formedMentions > 0 {
 			break
 		}
 
@@ -307,10 +315,12 @@ func main() {
 	answered := replyAuthorOK
 	markup := contentHTML
 	formed := formReplyOK
+	mentions := replyMentionOK
+	formedMentions := formMentionOK
 	stateMu.Unlock()
 
-	log.Printf("VERIFIED_ACCEPT=%d REJECTED_INBOX=%d STRICT_FAIL=%d REPLY_AUTHOR_OK=%d CONTENT_HTML=%d FORM_REPLY=%d",
-		total, rejects, strict, answered, markup, formed)
+	log.Printf("VERIFIED_ACCEPT=%d REJECTED_INBOX=%d STRICT_FAIL=%d REPLY_AUTHOR_OK=%d REPLY_MENTION_OK=%d CONTENT_HTML=%d FORM_REPLY=%d FORM_MENTION_OK=%d",
+		total, rejects, strict, answered, mentions, markup, formed, formedMentions)
 
 	if total != 1 {
 		log.Fatalf("FAIL: %d duplicate Accept deliveries — the delivery loop does not treat 202 as success", total)
@@ -324,8 +334,16 @@ func main() {
 		log.Fatal("FAIL: the board answered our note without addressing us (see REPLY_AUTHOR lines)")
 	}
 
+	if mentions == 0 {
+		log.Fatal("FAIL: the board answered our note without a Mention tag/markup (see REPLY_MENTION lines)")
+	}
+
 	if formed == 0 {
 		log.Fatal("FAIL: no answer arrived through the board form (see FORM_REPLY lines)")
+	}
+
+	if formedMentions == 0 {
+		log.Fatal("FAIL: the form answer reached the peer without a Mention tag/markup (see REPLY_MENTION lines)")
 	}
 
 	if markup == 0 {
@@ -550,12 +568,13 @@ func serveInbox(w http.ResponseWriter, r *http.Request) {
 		// a Create whose embedded Note omits #Public lands as a private
 		// conversation instead of a public board post.
 		var aud struct {
-			To        []string `json:"to"`
-			Id        string   `json:"id"`
-			Cc        []string `json:"cc"`
-			Aud       []string `json:"audience"`
-			Content   string   `json:"content"`
-			InReplyTo string   `json:"inReplyTo"`
+			To        []string        `json:"to"`
+			Id        string          `json:"id"`
+			Cc        []string        `json:"cc"`
+			Aud       []string        `json:"audience"`
+			Content   string          `json:"content"`
+			InReplyTo string          `json:"inReplyTo"`
+			Tag       json.RawMessage `json:"tag"`
 		}
 
 		json.Unmarshal(doc.Object, &aud)
@@ -606,6 +625,8 @@ func serveInbox(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
+			mentioned := hasStandardMention(aud.Tag, actorID) && hasVisibleMention(aud.Content, actorID)
+
 			if addressed {
 				stateMu.Lock()
 				replyAuthorOK++
@@ -614,6 +635,16 @@ func serveInbox(w http.ResponseWriter, r *http.Request) {
 				log.Printf("REPLY_AUTHOR_OK %s", aud.Id)
 			} else {
 				log.Printf("REPLY_AUTHOR_MISSING answer %s is not addressed to %s", aud.Id, actorID)
+			}
+
+			if mentioned {
+				stateMu.Lock()
+				replyMentionOK++
+				stateMu.Unlock()
+
+				log.Printf("REPLY_MENTION_OK %s", aud.Id)
+			} else {
+				log.Printf("REPLY_MENTION_MISSING answer %s has no Mention tag/markup for %s", aud.Id, actorID)
 			}
 		}
 
@@ -629,8 +660,13 @@ func serveInbox(w http.ResponseWriter, r *http.Request) {
 				log.Printf("MITRASTRICT deserialization error on the form answer: %v (body: %s)", problems, truncate(body))
 			}
 
+			formMentioned := hasStandardMention(aud.Tag, actorID) && hasVisibleMention(aud.Content, actorID)
+
 			stateMu.Lock()
 			formReplyOK++
+			if formMentioned {
+				formMentionOK++
+			}
 			stateMu.Unlock()
 
 			log.Printf("FORM_REPLY_OK %s", aud.Id)
@@ -1021,6 +1057,47 @@ func mediaHrefPresent(v interface{}) bool {
 	}
 
 	return false
+}
+
+func hasStandardMention(raw json.RawMessage, actor string) bool {
+	if len(raw) == 0 || string(raw) == "null" {
+		return false
+	}
+
+	var single map[string]interface{}
+	if err := json.Unmarshal(raw, &single); err == nil && isMentionObject(single, actor) {
+		return true
+	}
+
+	var items []map[string]interface{}
+	if err := json.Unmarshal(raw, &items); err == nil {
+		for _, item := range items {
+			if isMentionObject(item, actor) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func isMentionObject(m map[string]interface{}, actor string) bool {
+	if m == nil {
+		return false
+	}
+
+	typ, _ := m["type"].(string)
+	href, _ := m["href"].(string)
+
+	return typ == "Mention" && href == actor
+}
+
+func hasVisibleMention(content, actor string) bool {
+	if content == "" || actor == "" {
+		return false
+	}
+
+	return strings.Contains(content, `class="u-url mention"`) && strings.Contains(content, `href="`+actor+`"`)
 }
 
 // sendReplyCreate delivers a Mitra-shaped reply into a local board thread: a

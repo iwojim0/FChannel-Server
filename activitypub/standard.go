@@ -2,6 +2,7 @@ package activitypub
 
 import (
 	"encoding/json"
+	"html"
 	"strings"
 
 	"github.com/FChannel0/FChannel-Server/config"
@@ -278,6 +279,7 @@ func standardDocument(activity Activity) map[string]interface{} {
 // The group (board) is published as the audience per FEP-1b12.
 func standardObject(obj ObjectBase) map[string]interface{} {
 	obj = sanitizeObjectForPublicAP(obj)
+	obj.Tag = outboundMentionTags(obj)
 
 	raw, err := json.Marshal(obj)
 	if err != nil {
@@ -310,10 +312,14 @@ func standardObject(obj ObjectBase) map[string]interface{} {
 
 	// Readers on Mastodon/Mitra render "content" as HTML: a plain-text board
 	// post without paragraphs arrives there as one collapsed line.
-	if content, ok := m["content"].(string); ok {
-		if markup := StandardTextToHTML(content); markup != "" {
-			m["content"] = markup
-		}
+	content, _ := m["content"].(string)
+	if markup := StandardTextToHTML(content); markup != "" {
+		m["content"] = markup
+		content = markup
+	}
+
+	if mention := standardMentionMarkup(obj.Tag, content); mention != "" {
+		m["content"] = mention
 	}
 
 	stripEmptyStandardProps(m)
@@ -673,4 +679,128 @@ func originFromIRI(id string) string {
 	}
 
 	return id + "/"
+}
+
+// outboundMentionTags keeps existing Mention tags and adds the remote actors
+// that are actually addressed by the object. This is the outbound side of the
+// Mastodon/Mitra mention contract: tag.type == "Mention" and tag.href == actor
+// IRI, while privacy-sensitive board authorship stays hidden behind the board.
+func outboundMentionTags(obj ObjectBase) []ObjectBase {
+	var tags []ObjectBase
+	seen := make(map[string]bool)
+
+	addExisting := func(tag ObjectBase) {
+		if tag.Type != "Mention" || tag.Href == "" || seen[tag.Href] {
+			return
+		}
+
+		tags = append(tags, tag)
+		seen[tag.Href] = true
+	}
+
+	addCandidate := func(actorID string) {
+		if !mentionableActorID(actorID) || seen[actorID] {
+			return
+		}
+
+		tags = append(tags, MentionTag(actorID))
+		seen[actorID] = true
+	}
+
+	for _, tag := range obj.Tag {
+		addExisting(tag)
+	}
+
+	for _, id := range obj.To {
+		addCandidate(id)
+	}
+
+	for _, id := range obj.Cc {
+		addCandidate(id)
+	}
+
+	for _, parent := range obj.InReplyTo {
+		if parent.Id == "" || config.DB == nil {
+			continue
+		}
+
+		if author, err := cachedAuthor(parent.Id); err == nil {
+			addCandidate(author)
+		}
+	}
+
+	return tags
+}
+
+// mentionableActorID rejects the addressing values that are not actors: the
+// public address, local boards, collection endpoints, and ordinary post IRIs
+// which must never be promoted to a Mention tag.
+func mentionableActorID(id string) bool {
+	if id == "" || !strings.HasPrefix(id, "http") {
+		return false
+	}
+
+	if IsNonActorAddress(id) {
+		return false
+	}
+
+	if isLocalAPActor(id) {
+		return false
+	}
+
+	for _, marker := range []string{"/objects/", "/posts/", "/notes/", "/activities/", "/context/", "/status/", "/statuses/", "/inbox/", "/outbox/", "/followers/", "/following/"} {
+		if strings.Contains(id, marker) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func isLocalAPActor(id string) bool {
+	if id == "" || config.Domain == "" {
+		return false
+	}
+
+	if id == config.Domain || strings.HasPrefix(id, config.Domain+"/") {
+		return true
+	}
+
+	_, instance := GetActorAndInstance(id)
+
+	return instance != "" && isLocalInstance(instance)
+}
+
+// standardMentionMarkup adds visible AS2 mention markup to the HTML content
+// that standard readers receive. The board's stored plain text is unchanged;
+// this only affects the outbound standard representation.
+func standardMentionMarkup(tags []ObjectBase, content string) string {
+	if len(tags) == 0 {
+		return ""
+	}
+
+	var marks []string
+
+	for _, tag := range tags {
+		if tag.Type != "Mention" || tag.Href == "" {
+			continue
+		}
+
+		label := tag.Name
+		if label == "" {
+			label = tag.Href
+		}
+
+		if strings.Contains(content, tag.Href) || (strings.HasPrefix(label, "@") && strings.Contains(content, label)) {
+			continue
+		}
+
+		marks = append(marks, `<span class="h-card"><a class="u-url mention" href="`+html.EscapeString(tag.Href)+`" rel="noopener">`+html.EscapeString(label)+`</a></span>`)
+	}
+
+	if len(marks) == 0 {
+		return ""
+	}
+
+	return "<p>" + strings.Join(marks, " ") + "</p>" + content
 }

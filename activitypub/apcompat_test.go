@@ -502,6 +502,103 @@ func TestStandardObjectOmitsActor(t *testing.T) {
 	}
 }
 
+func TestStandardObjectEmitsMentionForRemoteRecipient(t *testing.T) {
+	oldDomain := config.Domain
+	config.Domain = "http://fchan.example"
+	defer func() { config.Domain = oldDomain }()
+
+	remote := "http://pleroma.example/users/alice"
+	obj := ObjectBase{
+		Type:    "Note",
+		Id:      "http://fchan.example/fedi/AAA",
+		Actor:   "http://fchan.example/fedi",
+		Content: "reply",
+		To:      []string{publicAddress, remote},
+	}
+
+	doc := standardObject(obj)
+
+	tags, ok := doc["tag"].([]interface{})
+	if !ok || len(tags) != 1 {
+		t.Fatalf("remote recipient did not emit one Mention tag: %+v", doc["tag"])
+	}
+
+	tag, ok := tags[0].(map[string]interface{})
+	if !ok || tag["type"] != "Mention" || tag["href"] != remote {
+		t.Fatalf("bad Mention tag: %+v", tags[0])
+	}
+
+	if tag["name"] != "@alice@pleroma.example" {
+		t.Fatalf("bad Mention name: %v", tag["name"])
+	}
+
+	content, ok := doc["content"].(string)
+	if !ok {
+		t.Fatalf("content is not a string: %T", doc["content"])
+	}
+
+	if !strings.Contains(content, `class="u-url mention"`) || !strings.Contains(content, remote) {
+		t.Fatalf("standard content lost the visible mention: %q", content)
+	}
+
+	if !strings.Contains(content, "<p>reply</p>") {
+		t.Fatalf("original board content lost from standard content: %q", content)
+	}
+}
+
+func TestStandardObjectDoesNotMentionLocalBoard(t *testing.T) {
+	oldDomain := config.Domain
+	config.Domain = "http://fchan.example"
+	defer func() { config.Domain = oldDomain }()
+
+	obj := ObjectBase{
+		Type:    "Note",
+		Id:      "http://fchan.example/fedi/AAA",
+		Actor:   "http://fchan.example/fedi",
+		Content: "local thread",
+		To:      []string{publicAddress, "http://fchan.example/fedi"},
+	}
+
+	doc := standardObject(obj)
+
+	if _, ok := doc["tag"]; ok {
+		t.Fatalf("local board addressed without a remote actor must not emit tags: %+v", doc["tag"])
+	}
+
+	if content, _ := doc["content"].(string); strings.Contains(content, "u-url mention") {
+		t.Fatalf("local board addressed without a remote actor must not mention itself: %q", content)
+	}
+}
+
+func TestStandardObjectPreservesExistingMention(t *testing.T) {
+	oldDomain := config.Domain
+	config.Domain = "http://fchan.example"
+	defer func() { config.Domain = oldDomain }()
+
+	remote := "http://pleroma.example/users/alice"
+	obj := ObjectBase{
+		Type:  "Note",
+		Id:    "http://fchan.example/fedi/AAA",
+		Actor: "http://fchan.example/fedi",
+		To:    []string{remote},
+		Tag: []ObjectBase{
+			{Type: "Mention", Href: remote, Name: "@alice@pleroma.example"},
+		},
+	}
+
+	doc := standardObject(obj)
+
+	tags, ok := doc["tag"].([]interface{})
+	if !ok || len(tags) != 1 {
+		t.Fatalf("existing Mention tag was not preserved exactly once: %+v", doc["tag"])
+	}
+
+	tag := tags[0].(map[string]interface{})
+	if tag["href"] != remote {
+		t.Fatalf("wrong Mention tag preserved: %+v", tag)
+	}
+}
+
 func TestGetActorAndInstanceMitraIRIs(t *testing.T) {
 	cases := []struct {
 		path string
