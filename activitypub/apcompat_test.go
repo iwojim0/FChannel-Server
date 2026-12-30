@@ -599,6 +599,104 @@ func TestStandardObjectPreservesExistingMention(t *testing.T) {
 	}
 }
 
+func TestStandardObjectEmitsLinkForQuoteLink(t *testing.T) {
+	oldDomain := config.Domain
+	config.Domain = "http://fchan.example"
+	defer func() { config.Domain = oldDomain }()
+
+	quoted := "http://pleroma.example/objects/01a2b3c4"
+	obj := ObjectBase{
+		Type:    "Note",
+		Id:      "http://fchan.example/fedi/AAA",
+		Actor:   "http://fchan.example/fedi",
+		Content: ">>" + quoted + " quoted this",
+	}
+
+	doc := standardObject(obj)
+
+	tags, ok := doc["tag"].([]interface{})
+	if !ok || len(tags) != 1 {
+		t.Fatalf("quote did not emit one Link tag: %+v", doc["tag"])
+	}
+
+	tag, ok := tags[0].(map[string]interface{})
+	if !ok || tag["type"] != "Link" || tag["href"] != quoted {
+		t.Fatalf("bad Link tag: %+v", tags[0])
+	}
+
+	if tag["mediaType"] != "application/activity+json" {
+		t.Fatalf("Link mediaType missing: %+v", tag)
+	}
+
+	content, ok := doc["content"].(string)
+	if !ok {
+		t.Fatalf("content is not a string: %T", doc["content"])
+	}
+
+	if !strings.Contains(content, `class="quote"`) || !strings.Contains(content, `href="`+quoted+`"`) {
+		t.Fatalf("content did not expose the quote as a link: %q", content)
+	}
+
+	if !strings.Contains(content, "quoted this") {
+		t.Fatalf("quote markup removed the note text: %q", content)
+	}
+}
+
+func TestStandardObjectEmitsLinkForReplyParent(t *testing.T) {
+	oldDomain := config.Domain
+	config.Domain = "http://fchan.example"
+	defer func() { config.Domain = oldDomain }()
+
+	parent := "http://pleroma.example/objects/01a2b3c4"
+	obj := ObjectBase{
+		Type:      "Note",
+		Id:        "http://fchan.example/fedi/AAA",
+		Actor:     "http://fchan.example/fedi",
+		Content:   "answer",
+		InReplyTo: []ObjectBase{{Id: parent}},
+	}
+
+	doc := standardObject(obj)
+
+	tags, ok := doc["tag"].([]interface{})
+	if !ok || len(tags) != 1 {
+		t.Fatalf("reply parent did not emit one Link tag: %+v", doc["tag"])
+	}
+
+	tag := tags[0].(map[string]interface{})
+	if tag["type"] != "Link" || tag["href"] != parent {
+		t.Fatalf("reply parent Link tag lost: %+v", tag)
+	}
+}
+
+func TestStandardObjectPreservesExistingLink(t *testing.T) {
+	oldDomain := config.Domain
+	config.Domain = "http://fchan.example"
+	defer func() { config.Domain = oldDomain }()
+
+	quoted := "http://pleroma.example/objects/01a2b3c4"
+	obj := ObjectBase{
+		Type:  "Note",
+		Id:    "http://fchan.example/fedi/AAA",
+		Actor: "http://fchan.example/fedi",
+		Tag: []ObjectBase{
+			{Type: "Link", Href: quoted},
+		},
+	}
+
+	doc := standardObject(obj)
+
+	tags, ok := doc["tag"].([]interface{})
+	if !ok || len(tags) != 1 {
+		t.Fatalf("existing Link tag was not preserved exactly once: %+v", doc["tag"])
+	}
+
+	tag := tags[0].(map[string]interface{})
+	if tag["type"] != "Link" || tag["href"] != quoted {
+		t.Fatalf("wrong Link tag preserved: %+v", tag)
+	}
+}
+
 func TestGetActorAndInstanceMitraIRIs(t *testing.T) {
 	cases := []struct {
 		path string

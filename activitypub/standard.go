@@ -279,7 +279,7 @@ func standardDocument(activity Activity) map[string]interface{} {
 // The group (board) is published as the audience per FEP-1b12.
 func standardObject(obj ObjectBase) map[string]interface{} {
 	obj = sanitizeObjectForPublicAP(obj)
-	obj.Tag = outboundMentionTags(obj)
+	obj.Tag = outboundStandardTags(obj)
 
 	raw, err := json.Marshal(obj)
 	if err != nil {
@@ -318,11 +318,17 @@ func standardObject(obj ObjectBase) map[string]interface{} {
 		content = markup
 	}
 
+	if quoted := standardQuoteMarkup(obj.Tag, content); quoted != "" {
+		m["content"] = quoted
+		content = quoted
+	}
+
 	if mention := standardMentionMarkup(obj.Tag, content); mention != "" {
 		m["content"] = mention
 	}
 
 	stripEmptyStandardProps(m)
+	standardizeTagDocuments(m)
 
 	return m
 }
@@ -681,30 +687,59 @@ func originFromIRI(id string) string {
 	return id + "/"
 }
 
-// outboundMentionTags keeps existing Mention tags and adds the remote actors
-// that are actually addressed by the object. This is the outbound side of the
-// Mastodon/Mitra mention contract: tag.type == "Mention" and tag.href == actor
-// IRI, while privacy-sensitive board authorship stays hidden behind the board.
-func outboundMentionTags(obj ObjectBase) []ObjectBase {
+// outboundStandardTags keeps existing Link/Mention tags and adds the outbound
+// side of the Mastodon/Mitra mention and quote contract:
+//   - tag.type == "Mention" with tag.href == actor IRI;
+//   - tag.type == "Link" with tag.href == quoted object IRI (FEP-e232).
+//
+// Privacy-sensitive board authorship stays hidden behind the board; quote links
+// are only promoted from IRIs that are already visible in the post.
+func outboundStandardTags(obj ObjectBase) []ObjectBase {
 	var tags []ObjectBase
-	seen := make(map[string]bool)
+	seenMentions := make(map[string]bool)
+	seenLinks := make(map[string]bool)
 
 	addExisting := func(tag ObjectBase) {
-		if tag.Type != "Mention" || tag.Href == "" || seen[tag.Href] {
+		if tag.Href == "" {
 			return
 		}
 
-		tags = append(tags, tag)
-		seen[tag.Href] = true
+		switch tag.Type {
+		case "Mention":
+			if seenMentions[tag.Href] {
+				return
+			}
+
+			tags = append(tags, tag)
+			seenMentions[tag.Href] = true
+		case "Link":
+			if seenLinks[tag.Href] {
+				return
+			}
+
+			tags = append(tags, tag)
+			seenLinks[tag.Href] = true
+		}
 	}
 
-	addCandidate := func(actorID string) {
-		if !mentionableActorID(actorID) || seen[actorID] {
+	addMention := func(actorID string) {
+		if !mentionableActorID(actorID) || seenMentions[actorID] {
 			return
 		}
 
 		tags = append(tags, MentionTag(actorID))
-		seen[actorID] = true
+		seenMentions[actorID] = true
+	}
+
+	addLink := func(id string) {
+		id = cleanQuoteIRI(id)
+
+		if !linkableQuoteIRI(id) || seenLinks[id] {
+			return
+		}
+
+		tags = append(tags, ObjectBase{Type: "Link", Href: id})
+		seenLinks[id] = true
 	}
 
 	for _, tag := range obj.Tag {
@@ -712,24 +747,116 @@ func outboundMentionTags(obj ObjectBase) []ObjectBase {
 	}
 
 	for _, id := range obj.To {
-		addCandidate(id)
+		addMention(id)
 	}
 
 	for _, id := range obj.Cc {
-		addCandidate(id)
+		addMention(id)
 	}
 
 	for _, parent := range obj.InReplyTo {
-		if parent.Id == "" || config.DB == nil {
-			continue
-		}
+		addLink(parent.Id)
 
-		if author, err := cachedAuthor(parent.Id); err == nil {
-			addCandidate(author)
+		if parent.Id != "" && config.DB != nil {
+			if author, err := cachedAuthor(parent.Id); err == nil {
+				addMention(author)
+			}
+		}
+	}
+
+	for _, match := range quoteRef.FindAllStringSubmatch(obj.Content, -1) {
+		if len(match) > 1 {
+			addLink(match[1])
 		}
 	}
 
 	return tags
+}
+
+// linkableQuoteIRI accepts the IRI shapes FChannel quotes with ">>": ordinary
+// AP object URLs. Actor paths, collection endpoints and non-http schemes stay
+// out of Link tags because mentions already carry actor references.
+func linkableQuoteIRI(id string) bool {
+	if id == "" || !strings.HasPrefix(id, "http") || id == publicAddress {
+		return false
+	}
+
+	if !crossLink.MatchString(id) {
+		return false
+	}
+
+	for _, marker := range []string{"/users/", "/actors/", "/accounts/", "/channel/", "/profile/", "/inbox/", "/outbox/", "/followers/", "/following/", "/context/", "/activities/"} {
+		if strings.Contains(id, marker) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func cleanQuoteIRI(id string) string {
+	return strings.TrimRight(id, ".,;:!?)]}\"'")
+}
+
+func standardQuoteMarkup(tags []ObjectBase, content string) string {
+	if len(tags) == 0 || content == "" {
+		return ""
+	}
+
+	changed := false
+
+	for _, tag := range tags {
+		if tag.Type != "Link" || tag.Href == "" {
+			continue
+		}
+
+		quoted := ">>" + tag.Href
+
+		if !strings.Contains(content, quoted) {
+			continue
+		}
+
+		link := `<a class="quote" href="` + html.EscapeString(tag.Href) + `" rel="noopener">&gt;&gt;` + html.EscapeString(tag.Href) + `</a>`
+		content = strings.ReplaceAll(content, quoted, link)
+		changed = true
+	}
+
+	if !changed {
+		return ""
+	}
+
+	return content
+}
+
+func standardizeTagDocuments(m map[string]interface{}) {
+	tags, ok := m["tag"]
+	if !ok {
+		return
+	}
+
+	switch tv := tags.(type) {
+	case map[string]interface{}:
+		standardizeTagDocument(tv)
+	case []interface{}:
+		for _, item := range tv {
+			if tag, ok := item.(map[string]interface{}); ok {
+				standardizeTagDocument(tag)
+			}
+		}
+	}
+}
+
+func standardizeTagDocument(tag map[string]interface{}) {
+	typ, _ := tag["type"].(string)
+	if typ != "Link" {
+		return
+	}
+
+	delete(tag, "mediatype")
+
+	if _, ok := tag["mediaType"]; !ok {
+		tag["mediaType"] = "application/activity+json"
+	}
 }
 
 // mentionableActorID rejects the addressing values that are not actors: the

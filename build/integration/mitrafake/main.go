@@ -64,6 +64,11 @@ var (
 	replyMentionOK int
 	formMentionOK  int
 
+	// Board answers that expose the quoted object through an AS2 Link tag, the
+	// outbound shape FEP-e232 readers expect for ">>IRI" quote links.
+	replyLinkOK int
+	formLinkOK  int
+
 	// Board deliveries whose Note carried paragraph markup: FChannel must
 	// export its plain-text content as HTML for Mastodon/Mitra readers.
 	contentHTML int
@@ -299,9 +304,11 @@ func main() {
 		formed := formReplyOK
 		mentions := replyMentionOK
 		formedMentions := formMentionOK
+		links := replyLinkOK
+		formedLinks := formLinkOK
 		stateMu.Unlock()
 
-		if answered > 0 && formed > 0 && mentions > 0 && formedMentions > 0 {
+		if answered > 0 && formed > 0 && mentions > 0 && formedMentions > 0 && links > 0 && formedLinks > 0 {
 			break
 		}
 
@@ -317,10 +324,12 @@ func main() {
 	formed := formReplyOK
 	mentions := replyMentionOK
 	formedMentions := formMentionOK
+	links := replyLinkOK
+	formedLinks := formLinkOK
 	stateMu.Unlock()
 
-	log.Printf("VERIFIED_ACCEPT=%d REJECTED_INBOX=%d STRICT_FAIL=%d REPLY_AUTHOR_OK=%d REPLY_MENTION_OK=%d CONTENT_HTML=%d FORM_REPLY=%d FORM_MENTION_OK=%d",
-		total, rejects, strict, answered, mentions, markup, formed, formedMentions)
+	log.Printf("VERIFIED_ACCEPT=%d REJECTED_INBOX=%d STRICT_FAIL=%d REPLY_AUTHOR_OK=%d REPLY_MENTION_OK=%d REPLY_LINK_OK=%d CONTENT_HTML=%d FORM_REPLY=%d FORM_MENTION_OK=%d FORM_LINK_OK=%d",
+		total, rejects, strict, answered, mentions, links, markup, formed, formedMentions, formedLinks)
 
 	if total != 1 {
 		log.Fatalf("FAIL: %d duplicate Accept deliveries — the delivery loop does not treat 202 as success", total)
@@ -338,12 +347,20 @@ func main() {
 		log.Fatal("FAIL: the board answered our note without a Mention tag/markup (see REPLY_MENTION lines)")
 	}
 
+	if links == 0 {
+		log.Fatal("FAIL: the board answered our note without an AP Link quote tag (see REPLY_LINK lines)")
+	}
+
 	if formed == 0 {
 		log.Fatal("FAIL: no answer arrived through the board form (see FORM_REPLY lines)")
 	}
 
 	if formedMentions == 0 {
 		log.Fatal("FAIL: the form answer reached the peer without a Mention tag/markup (see REPLY_MENTION lines)")
+	}
+
+	if formedLinks == 0 {
+		log.Fatal("FAIL: the form answer reached the peer without an AP Link quote tag (see REPLY_LINK lines)")
 	}
 
 	if markup == 0 {
@@ -626,6 +643,7 @@ func serveInbox(w http.ResponseWriter, r *http.Request) {
 			}
 
 			mentioned := hasStandardMention(aud.Tag, actorID) && hasVisibleMention(aud.Content, actorID)
+			linked := hasAPLink(aud.Tag, target)
 
 			if addressed {
 				stateMu.Lock()
@@ -646,6 +664,16 @@ func serveInbox(w http.ResponseWriter, r *http.Request) {
 			} else {
 				log.Printf("REPLY_MENTION_MISSING answer %s has no Mention tag/markup for %s", aud.Id, actorID)
 			}
+
+			if linked {
+				stateMu.Lock()
+				replyLinkOK++
+				stateMu.Unlock()
+
+				log.Printf("REPLY_LINK_OK %s", aud.Id)
+			} else {
+				log.Printf("REPLY_LINK_MISSING answer %s has no AP Link quote tag for %s", aud.Id, target)
+			}
 		}
 
 		// The answer a reader posts from the thread page (form POST to the actor
@@ -661,11 +689,15 @@ func serveInbox(w http.ResponseWriter, r *http.Request) {
 			}
 
 			formMentioned := hasStandardMention(aud.Tag, actorID) && hasVisibleMention(aud.Content, actorID)
+			formLinked := hasAPLink(aud.Tag, target) && hasVisibleQuoteLink(aud.Content, target)
 
 			stateMu.Lock()
 			formReplyOK++
 			if formMentioned {
 				formMentionOK++
+			}
+			if formLinked {
+				formLinkOK++
 			}
 			stateMu.Unlock()
 
@@ -1098,6 +1130,47 @@ func hasVisibleMention(content, actor string) bool {
 	}
 
 	return strings.Contains(content, `class="u-url mention"`) && strings.Contains(content, `href="`+actor+`"`)
+}
+
+func hasAPLink(raw json.RawMessage, href string) bool {
+	if len(raw) == 0 || string(raw) == "null" {
+		return false
+	}
+
+	var single map[string]interface{}
+	if err := json.Unmarshal(raw, &single); err == nil && isLinkObject(single, href) {
+		return true
+	}
+
+	var items []map[string]interface{}
+	if err := json.Unmarshal(raw, &items); err == nil {
+		for _, item := range items {
+			if isLinkObject(item, href) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func isLinkObject(m map[string]interface{}, href string) bool {
+	if m == nil {
+		return false
+	}
+
+	typ, _ := m["type"].(string)
+	itemHref, _ := m["href"].(string)
+
+	return typ == "Link" && itemHref == href
+}
+
+func hasVisibleQuoteLink(content, href string) bool {
+	if content == "" || href == "" {
+		return false
+	}
+
+	return strings.Contains(content, `class="quote"`) && strings.Contains(content, `href="`+href+`"`)
 }
 
 // sendReplyCreate delivers a Mitra-shaped reply into a local board thread: a

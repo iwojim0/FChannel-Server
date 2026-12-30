@@ -17,6 +17,10 @@ var (
 	// path segments. An actor or board IRI (one segment) is not a quotable post.
 	crossLink = regexp.MustCompile(`^https?://[^/\s]+/[^/\s]+/\S*$`)
 
+	// quoteRef finds FChannel's ">>IRI" quote syntax so outbound standard
+	// notes can expose those references as AS2 Link objects (FEP-e232).
+	quoteRef = regexp.MustCompile(`>>` + "(https?://[^<>\\s]+)")
+
 	// anchorBlock is non-greedy so consecutive mentions do not merge into one
 	// block. Attribute values are entity-escaped by every serializer in the fediverse.
 	anchorBlock = regexp.MustCompile(`(?is)<a\b[^>]*>.*?</a>`)
