@@ -72,14 +72,25 @@ func ActorInboxActivity(ctx *fiber.Ctx) error {
 			if config.ApDebug {
 				config.Log.Printf("APDEBUG inbox %s: ignoring unverifiable %s from %s", ctx.Path(), activity.Type, activity.Actor.Id)
 			}
-			return nil
+			return ctx.Status(fiber.StatusAccepted).SendString("")
 		}
 
 		if config.ApDebug {
 			config.Log.Printf("APDEBUG inbox %s: rejecting incoming %s from %s", ctx.Path(), activity.Type, activity.Actor.Id)
 		}
+		// The request was received; the Reject answer is best-effort and runs
+		// off the request path. Acknowledge asynchronously rather than
+		// surfacing the delivery result, so the sender does not requeue a
+		// request we already accepted.
+		rejectPath := ctx.Path()
 		response := activity.Reject()
-		return response.MakeRequestInbox()
+		go func() {
+			if err := response.MakeRequestInbox(); err != nil {
+				config.Log.Printf("APDEBUG inbox %s: reject delivery failed: %v", rejectPath, err)
+			}
+		}()
+
+		return ctx.Status(fiber.StatusAccepted).SendString("")
 	}
 
 	activity.Actor = &trustedActor
@@ -256,7 +267,13 @@ func ActorInboxActivity(ctx *fiber.Ctx) error {
 		break
 	}
 
-	return nil
+	// An inbox acknowledges a well-formed, signature-verified activity with
+	// 202 Accepted: the outcome of applying it is not reported back through
+	// the HTTP response, so a delivering peer (Mastodon, Mitra) treats the
+	// POST as accepted and does not requeue it. Returning 200 (implying
+	// synchronous completion) or a 5xx on a self-inflicted processing error
+	// only provokes duplicate deliveries.
+	return ctx.Status(fiber.StatusAccepted).SendString("")
 }
 
 func PostActorOutbox(ctx *fiber.Ctx) error {

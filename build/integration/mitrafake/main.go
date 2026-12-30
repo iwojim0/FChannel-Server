@@ -228,7 +228,7 @@ func main() {
 	log.Printf("REPLY_ID %s", replyID)
 	log.Printf("REPLY_STATUS=%d", replyStatus)
 
-	if replyStatus != 200 {
+	if replyStatus < 200 || replyStatus >= 300 {
 		log.Fatalf("FAIL: board rejected a standard reply Create with %d (inReplyTo=%s)", replyStatus, ourCreate)
 	}
 
@@ -243,7 +243,7 @@ func main() {
 
 	log.Printf("UNDO_STATUS=%d", status)
 
-	if status != 200 {
+	if status < 200 || status >= 300 {
 		log.Fatal("FAIL: Undo was not accepted")
 	}
 
@@ -255,7 +255,7 @@ func main() {
 
 	log.Printf("CREATE_STATUS=%d", createStatus)
 
-	if createStatus != 200 {
+	if createStatus < 200 || createStatus >= 300 {
 		log.Fatalf("FAIL: board rejected a standard Create with %d (must accept audience addresses)", createStatus)
 	}
 
@@ -1176,7 +1176,7 @@ func signedPost(url string, doc map[string]interface{}) error {
 		return err
 	}
 
-	if status != 200 {
+	if status < 200 || status >= 300 {
 		return fmt.Errorf("inbox returned %d", status)
 	}
 
